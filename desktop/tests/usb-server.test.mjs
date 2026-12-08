@@ -14,9 +14,9 @@ async function waitFor(predicate, timeout = 2000) {
   }
 }
 
-async function start(t, launch = async () => {}, volume) {
+async function start(t, launch = async () => {}, volume, actions) {
   const statuses = []
-  const server = startUsbServer((status) => statuses.push(status), launch, volume)
+  const server = startUsbServer((status) => statuses.push(status), launch, volume, actions)
   t.after(() => server.close())
   await waitFor(() => statuses.length > 0)
   assert.equal(statuses.at(-1).state, 'waiting')
@@ -290,6 +290,92 @@ test('an unavailable endpoint reports a volume error while Notepad remains usabl
   volume.failure = undefined
   volume.emit({ level: 60 })
   assert.equal((await receiveUntil(receive, (m) => m.type === 'volume_state')).level, 60)
+})
+
+test('sends empty/full layouts on connect and save; runs only button IDs and reports errors', async (t) => {
+  let layout = []
+  let changed
+  let complete
+  const runs = []
+  const actions = {
+    layout: () => layout,
+    subscribe: (listener) => {
+      changed = listener
+      return () => {
+        changed = undefined
+      }
+    },
+    run: async (...args) => {
+      runs.push(args)
+      if (args[0] !== 'saved-id') throw new Error('Nút đã bị xóa.')
+      await new Promise((resolve) => {
+        complete = resolve
+      })
+    }
+  }
+  const { server } = await start(t, undefined, undefined, actions)
+  const { socket, receive } = await connect(t)
+  assert.deepEqual(await receive(), { type: 'button_layout', buttons: [] })
+  layout = [{ id: 'saved-id', label: 'Nút mới', icon: 'app', order: 0 }]
+  changed()
+  assert.deepEqual((await receive()).buttons, layout)
+  for (const buttonId of [null, 1, {}, ' ', 'x'.repeat(129)]) {
+    socket.send(JSON.stringify({ type: 'run_action', requestId: 'invalid', buttonId }))
+    assert.equal((await receive()).ok, false)
+  }
+  assert.deepEqual(runs, [])
+  socket.send(
+    JSON.stringify({
+      type: 'run_action',
+      requestId: 'action-1',
+      buttonId: 'saved-id',
+      path: 'cmd.exe',
+      key: 'ignored'
+    })
+  )
+  await waitFor(() => complete)
+  assert.deepEqual(runs, [['saved-id']])
+  complete()
+  assert.deepEqual(await receive(), { type: 'result', requestId: 'action-1', ok: true })
+  socket.send(JSON.stringify({ type: 'run_action', requestId: 'deleted', buttonId: 'gone' }))
+  assert.deepEqual(await receive(), {
+    type: 'result',
+    requestId: 'deleted',
+    ok: false,
+    error: 'Nút đã bị xóa.'
+  })
+  layout = []
+  changed()
+  assert.deepEqual(await receive(), { type: 'button_layout', buttons: [] })
+  const second = await connect(t)
+  assert.deepEqual(await second.receive(), { type: 'button_layout', buttons: [] })
+  await server.close()
+  assert.equal(changed, undefined)
+})
+
+test('full thumbnail layouts larger than the old Android limit travel over the same socket', async (t) => {
+  const imageData = 'data:image/png;base64,' + Buffer.alloc(48 * 1024).toString('base64')
+  const buttons = Array.from({ length: 64 }, (_, order) => ({
+    id: 'image-' + order,
+    label: 'Nút có ảnh',
+    icon: 'browser',
+    actionType: 'link',
+    order,
+    imageData
+  }))
+  await start(t, undefined, undefined, {
+    layout: () => buttons,
+    subscribe: () => () => {},
+    run: async () => {}
+  })
+  const { socket, receive } = await connect(t)
+  const layout = await receive()
+  assert.deepEqual(layout, { type: 'button_layout', buttons })
+  assert.ok(JSON.stringify(layout).length > 32768)
+  socket.send(
+    JSON.stringify({ type: 'run_action', requestId: 'after-images', buttonId: 'image-0' })
+  )
+  assert.deepEqual(await receive(), { type: 'result', requestId: 'after-images', ok: true })
 })
 
 test('late command snapshots cannot overwrite a newer measured volume state', async (t) => {

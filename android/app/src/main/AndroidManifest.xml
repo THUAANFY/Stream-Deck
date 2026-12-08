@@ -10,6 +10,7 @@
         android:theme="@style/Theme.USBDeck">
         <activity
             android:name=".MainActivity"
+            android:screenOrientation="sensorLandscape"
             android:exported="true"
             android:theme="@style/Theme.USBDeck">
             <intent-filter>

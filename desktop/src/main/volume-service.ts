@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
+import type { KeyModifier } from '../shared/buttons'
 
 export interface VolumeState {
   level: number
@@ -39,9 +40,10 @@ export class VolumeService implements VolumeController {
   private readonly pending = new Map<
     string,
     {
-      resolve: (state: VolumeState) => void
+      resolve: (state: VolumeState | void) => void
       reject: (error: Error) => void
       timer: ReturnType<typeof setTimeout>
+      shortcut: boolean
     }
   >()
   private nextId = 0
@@ -99,6 +101,12 @@ export class VolumeService implements VolumeController {
         )
         return
       }
+      if (pending?.shortcut) {
+        clearTimeout(pending.timer)
+        this.pending.delete(message.id as string)
+        pending.resolve()
+        return
+      }
       const raw = (message.type === 'state' ? message : message.state) as Record<string, unknown>
       if (
         !raw ||
@@ -123,7 +131,12 @@ export class VolumeService implements VolumeController {
     }
   }
 
-  private request(type: string, fields: object = {}): Promise<VolumeState> {
+  private request(type: 'send_shortcut', fields: object): Promise<void>
+  private request(
+    type: 'get_volume' | 'set_volume' | 'set_mute',
+    fields?: object
+  ): Promise<VolumeState>
+  private request(type: string, fields: object = {}): Promise<VolumeState | void> {
     if (this.closed || this.failure)
       return Promise.reject(new Error(this.failure ?? 'Helper đã đóng.'))
     if (this.pending.size >= 64)
@@ -134,7 +147,7 @@ export class VolumeService implements VolumeController {
         () => this.fail('Helper âm lượng không phản hồi. Hãy mở lại USB Deck.'),
         5000
       )
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, shortcut: type === 'send_shortcut' })
       this.child.stdin.write(JSON.stringify({ type, id, ...fields }) + '\n', (error) => {
         if (error) this.fail('Không gửi được lệnh tới helper âm lượng.')
       })
@@ -149,6 +162,9 @@ export class VolumeService implements VolumeController {
   }
   setMuted(muted: boolean): Promise<VolumeState> {
     return this.request('set_mute', { muted })
+  }
+  sendShortcut(key: string, modifiers: KeyModifier[]): Promise<void> {
+    return this.request('send_shortcut', { key, modifiers })
   }
 
   watch(enabled: boolean): void {

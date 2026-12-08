@@ -5,11 +5,30 @@ import icon from '../../resources/icon.png?asset'
 import { startUsbServer } from './usb-server'
 import type { UsbStatus } from '../shared/usb'
 import { VolumeService, volumeHelperPath } from './volume-service'
+import { pathToFileURL } from 'node:url'
+import { ButtonStore } from './button-store'
+import { createActionController } from './action-runner'
+import { registerButtonIpc } from './button-ipc'
+import { IconStore } from './icon-store'
+import { createThumbnail } from './native-images'
+import { openApplicationShortcut } from './windows-actions'
 
 let usbStatus: UsbStatus = { state: 'waiting' }
 let usbServer: ReturnType<typeof startUsbServer> | undefined
 let quitting = false
 let volumeService: VolumeService | undefined
+let buttonStore: ButtonStore | undefined
+const primaryInstance = app.requestSingleInstanceLock()
+if (!primaryInstance) app.quit()
+else
+  app.on('second-instance', () => {
+    const window = BrowserWindow.getAllWindows()[0]
+    if (window) {
+      if (window.isMinimized()) window.restore()
+      window.show()
+      window.focus()
+    }
+  })
 
 function createWindow(): void {
   // Create the browser window.
@@ -48,40 +67,59 @@ function createWindow(): void {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-app.whenReady().then(() => {
-  // Set app user model id for windows
-  electronApp.setAppUserModelId('com.phi.usbdeck')
+if (primaryInstance)
+  app.whenReady().then(async () => {
+    // Set app user model id for windows
+    electronApp.setAppUserModelId('com.phi.usbdeck')
 
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
-  app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    // Default open or close DevTools by F12 in development
+    // and ignore CommandOrControl + R in production.
+    // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+    app.on('browser-window-created', (_, window) => {
+      optimizer.watchWindowShortcuts(window)
+    })
+
+    ipcMain.handle('usb:get-status', () => usbStatus)
+    volumeService = new VolumeService(
+      volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
+    )
+    const icons = new IconStore(join(app.getPath('userData'), 'button-icons'), createThumbnail)
+    buttonStore = new ButtonStore(join(app.getPath('userData'), 'buttons.json'), icons)
+    await buttonStore.load()
+    registerButtonIpc(
+      buttonStore,
+      is.dev && process.env.ELECTRON_RENDERER_URL
+        ? process.env.ELECTRON_RENDERER_URL
+        : pathToFileURL(join(__dirname, '../renderer/index.html')).href,
+      icons
+    )
+    const actions = createActionController(
+      buttonStore,
+      (path) => shell.openPath(path),
+      (key, modifiers) => volumeService!.sendShortcut(key, modifiers),
+      undefined,
+      { openUrl: (url) => shell.openExternal(url), openShortcut: openApplicationShortcut }
+    )
+    usbServer = startUsbServer(
+      (status) => {
+        usbStatus = status
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (!window.isDestroyed()) window.webContents.send('usb:status', status)
+        }
+      },
+      undefined,
+      volumeService,
+      actions
+    )
+
+    createWindow()
+
+    app.on('activate', function () {
+      // On macOS it's common to re-create a window in the app when the
+      // dock icon is clicked and there are no other windows open.
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
-
-  ipcMain.handle('usb:get-status', () => usbStatus)
-  volumeService = new VolumeService(
-    volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
-  )
-  usbServer = startUsbServer(
-    (status) => {
-      usbStatus = status
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) window.webContents.send('usb:status', status)
-      }
-    },
-    undefined,
-    volumeService
-  )
-
-  createWindow()
-
-  app.on('activate', function () {
-    // On macOS it's common to re-create a window in the app when the
-    // dock icon is clicked and there are no other windows open.
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
-})
 
 // Quit when all windows are closed, except on macOS. There, it's common
 // for applications and their menu bar to stay active until the user quits
@@ -98,6 +136,7 @@ app.on('before-quit', (event) => {
     quitting = true
     void usbServer
       .close()
+      .then(() => buttonStore?.flush())
       .then(() => volumeService?.close())
       .finally(() => app.quit())
   }

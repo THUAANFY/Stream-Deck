@@ -1,0 +1,183 @@
+package com.phi.usbdeck.controls
+
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.phi.usbdeck.ComputerVolume
+import com.phi.usbdeck.UsbConnectionState
+import com.phi.usbdeck.UsbUiState
+import com.phi.usbdeck.dashboard.DashboardScreen
+import com.phi.usbdeck.ui.theme.USBDeckTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class QuickControlsDeviceTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Before fun landscape() {
+        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+        compose.waitUntil(5000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+    }
+
+    private val quickButtons = SemanticsMatcher("quick buttons") {
+        it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("quick-button:") == true
+    }
+    private val verticalScroll = SemanticsMatcher("vertical scrolling") {
+        it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+    }
+
+    @Test fun fixedSixByThreeGridFitsZeroSixSevenEighteenAndMoreWithLargeText() {
+        val state = mutableStateOf(UsbUiState(connection = UsbConnectionState.CONNECTED))
+        val longName = "Mở phần mềm Windows với tên rất dài cần hiển thị hai dòng".take(60)
+        var clicked: String? = null
+        compose.setContent {
+            USBDeckTheme {
+                Box(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                        QuickControls(state.value, { clicked = it }, Modifier.size(640.dp, 280.dp))
+                    }
+                }
+            }
+        }
+        var referenceWidth = 0f
+        var referenceHeight = 0f
+        for (count in listOf(0, 6, 7, 18, 22)) {
+            compose.runOnIdle {
+                state.value = state.value.copy(buttons = List(count) { QuickButton("id-$it", if (it == 0) longName else "Nút $it", "app", it) }.reversed())
+            }
+            compose.onAllNodes(quickButtons).assertCountEquals(minOf(18, count))
+            compose.onAllNodes(verticalScroll).assertCountEquals(0)
+            if (count == 0) compose.onNodeWithText("Thêm nút trong USB Deck trên Windows").assertIsDisplayed()
+            else {
+                val grid = compose.onNodeWithTag("quick-grid").getUnclippedBoundsInRoot()
+                val cells = (0 until minOf(count, 18)).map { index ->
+                    compose.onNodeWithTag("quick-button:id-$index").assertIsDisplayed().getUnclippedBoundsInRoot()
+                }
+                if (count == 6) { referenceWidth = (cells[0].right - cells[0].left).value; referenceHeight = (cells[0].bottom - cells[0].top).value }
+                cells.forEachIndexed { index, cell ->
+                    assertTrue(cell.left >= grid.left && cell.right <= grid.right && cell.top >= grid.top && cell.bottom <= grid.bottom)
+                    assertEquals(referenceWidth, (cell.right - cell.left).value, 0.6f)
+                    assertEquals(referenceHeight, (cell.bottom - cell.top).value, 0.6f)
+                    if (index % 6 > 0) { assertTrue(cell.left > cells[index - 1].left); assertEquals(cells[index - 1].top.value, cell.top.value, 0.6f) }
+                    if (index >= 6) assertTrue(cell.top > cells[index - 6].top)
+                }
+            }
+            compose.runOnIdle { assertEquals(count, state.value.buttons.size) }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(longName, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertTrue(layouts.single().lineCount <= 2)
+        assertTrue(layouts.single().isLineEllipsized(layouts.single().lineCount - 1))
+        val before = compose.onNodeWithTag("quick-button:id-0").getUnclippedBoundsInRoot()
+        compose.onNodeWithTag("quick-button:id-0").performClick()
+        compose.runOnIdle { assertEquals("id-0", clicked); state.value = state.value.copy(pendingButtonIds = setOf("id-0"), actionMessage = "Đang chờ kết quả…") }
+        compose.onNodeWithTag("quick-button:id-0").assertIsNotEnabled()
+        compose.onNodeWithTag("quick-button:id-1").assertIsEnabled()
+        assertEquals(before, compose.onNodeWithTag("quick-button:id-0").getUnclippedBoundsInRoot())
+        compose.runOnIdle { state.value = state.value.copy(connection = UsbConnectionState.LOST, pendingButtonIds = emptySet(), actionMessage = "Mất kết nối") }
+        compose.onNodeWithTag("quick-button:id-1").assertIsNotEnabled()
+        compose.onAllNodes(quickButtons).assertCountEquals(18)
+    }
+
+    @Test fun volumeDragLocksPagerUntilReleaseThenNormalPageSwipeWorks() {
+        val values = mutableListOf<Int>()
+        var finished = false
+        compose.setContent {
+            USBDeckTheme {
+                Box(Modifier.fillMaxSize()) {
+                    DashboardScreen(UsbUiState(connection = UsbConnectionState.CONNECTED, volume = ComputerVolume(50, false, 1)),
+                        {}, { values.add(it) }, { finished = true }, {}, {}, Modifier.size(640.dp, 280.dp))
+                }
+            }
+        }
+        compose.onNodeWithTag("volume-slider").performTouchInput {
+            down(Offset(width * 0.15f, height * 0.5f))
+            moveTo(Offset(width * 0.9f, height * 0.5f), delayMillis = 250)
+        }
+        compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
+        compose.onNodeWithContentDescription("Trang 2").assertIsNotEnabled()
+        compose.runOnIdle { assertTrue(values.isNotEmpty()) }
+        compose.onNodeWithTag("volume-slider").performTouchInput { up() }
+        compose.runOnIdle { assertTrue(finished) }
+        compose.onNodeWithContentDescription("Trang 2").assertIsEnabled()
+        compose.onNodeWithTag("deck-pager").performTouchInput {
+            swipe(Offset(width * 0.9f, height * 0.18f), Offset(width * 0.1f, height * 0.18f), 350)
+        }
+        compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
+        compose.onAllNodes(verticalScroll).assertCountEquals(0)
+    }
+
+    @Test fun shortLandscapeWithLargeTextKeepsOverviewAndCalendarInsidePage() {
+        val state = mutableStateOf(UsbUiState(connection = UsbConnectionState.CONNECTED, volume = ComputerVolume(50, false, 1)))
+        compose.setContent {
+            USBDeckTheme {
+                Box(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                        DashboardScreen(state.value,
+                            {}, {}, {}, {}, {}, Modifier.size(640.dp, 240.dp))
+                    }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
+        compose.onNodeWithText("Pin điện thoại").assertIsDisplayed()
+        compose.onNodeWithTag("volume-slider").assertIsDisplayed()
+        val calendar = compose.onNodeWithTag("month-calendar").getUnclippedBoundsInRoot()
+        val dots = compose.onNodeWithTag("page-indicators").getUnclippedBoundsInRoot()
+        val last = compose.onNodeWithTag("calendar-week-5").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(last.bottom <= calendar.bottom && calendar.bottom <= dots.top)
+        compose.onAllNodes(verticalScroll).assertCountEquals(0)
+        val textNodes = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()
+        textNodes.forEach { node ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            layouts.forEach { assertTrue("Clipped text: ${it.layoutInput.text}", !it.hasVisualOverflow) }
+        }
+        compose.runOnIdle { state.value = state.value.copy(buttons = List(18) { QuickButton("compact-$it", "Nút $it", "app", it) }) }
+        compose.onNodeWithContentDescription("Trang 2").performClick()
+        compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
+        val footer = compose.onNodeWithTag("page-indicators").getUnclippedBoundsInRoot()
+        val grid = compose.onNodeWithTag("quick-grid").getUnclippedBoundsInRoot()
+        compose.onAllNodes(quickButtons).assertCountEquals(18)
+        repeat(18) { index ->
+            val cell = compose.onNodeWithTag("quick-button:compact-$index").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(cell.top >= grid.top && cell.bottom <= grid.bottom && cell.bottom <= footer.top)
+        }
+        compose.onAllNodes(verticalScroll).assertCountEquals(0)
+    }
+}

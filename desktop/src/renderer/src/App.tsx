@@ -1,5 +1,6 @@
 ﻿import { useEffect, useState } from 'react'
 import type { UsbStatus } from '../../shared/usb'
+import ButtonManager from './components/ButtonManager'
 
 function App(): React.JSX.Element {
   const [status, setStatus] = useState<UsbStatus>({ state: 'waiting' })
@@ -33,12 +34,17 @@ function App(): React.JSX.Element {
 
   return (
     <main>
-      <h1>USB Deck</h1>
-      <p>Ứng dụng Windows đã sẵn sàng</p>
-      <p className="connection-status" role="status">
-        {label}
-      </p>
+      <header className="app-header">
+        <div>
+          <h1>USB Deck</h1>
+          <p>Ứng dụng Windows đã sẵn sàng</p>
+        </div>
+        <p className="connection-status" role="status">
+          {label}
+        </p>
+      </header>
       {status.message && <p>{status.message}</p>}
+      <ButtonManager />
     </main>
   )
 }

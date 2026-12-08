@@ -1,150 +1,207 @@
 package com.phi.usbdeck.dashboard
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.phi.usbdeck.UsbConnectionState
 import com.phi.usbdeck.UsbUiState
-import com.phi.usbdeck.ui.theme.USBDeckTheme
+import com.phi.usbdeck.controls.QuickControls
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
 fun DashboardScreen(
     state: UsbUiState,
     onConnect: () -> Unit,
-    onOpenNotepad: () -> Unit,
     onVolumeChange: (Int) -> Unit,
     onVolumeChangeFinished: () -> Unit,
     onToggleMute: () -> Unit,
+    onRunAction: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(Modifier.widthIn(max = 840.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            DashboardHeader(state)
-            PhoneWidgets()
-            ConnectionControls(state, onConnect, onOpenNotepad)
-            VolumeControls(state, onVolumeChange, onVolumeChangeFinished, onToggleMute)
-            CalendarWidget()
-        }
-    }
-}
-
-@Composable
-private fun DashboardHeader(state: UsbUiState) {
-    val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth.value / fontScale < 320f) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("USB Deck", style = MaterialTheme.typography.headlineSmall)
-                ConnectionBadge(state)
+    val pager = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val scope = rememberCoroutineScope()
+    var sliderTouched by remember { mutableStateOf(false) }
+    val sliderLocked = sliderTouched || state.draggingVolume
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val padding = if (maxHeight < 360.dp) 6.dp else 12.dp
+        Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.weight(1f).fillMaxWidth().testTag("deck-pager"),
+                beyondViewportPageCount = 1,
+                userScrollEnabled = !sliderLocked,
+                key = { it }
+            ) { page ->
+                if (page == 0) OverviewPage(state, onConnect, onVolumeChange, onVolumeChangeFinished,
+                    onToggleMute, { sliderTouched = it })
+                else QuickControls(state, onRunAction, Modifier.fillMaxSize())
             }
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("USB Deck", style = MaterialTheme.typography.headlineSmall)
-                ConnectionBadge(state)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConnectionBadge(state: UsbUiState) {
-    val color = if (state.connection == UsbConnectionState.CONNECTED || state.connection == UsbConnectionState.CONNECTING) {
-        MaterialTheme.colorScheme.primary
-    } else MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(color = color.copy(alpha = 0.1f), shape = RoundedCornerShape(50)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(6.dp).background(color, CircleShape))
-            Text(state.connection.label, style = MaterialTheme.typography.labelLarge, color = color)
-        }
-    }
-}
-
-@Composable
-private fun ConnectionControls(state: UsbUiState, connect: () -> Unit, openNotepad: () -> Unit) {
-    val fontScale = LocalDensity.current.fontScale
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth.value / fontScale >= 320f) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = connect, enabled = state.canConnect, modifier = Modifier.weight(1f)) { Text("Kết nối USB", textAlign = TextAlign.Center) }
-                    OutlinedButton(onClick = openNotepad, enabled = state.canOpenNotepad, modifier = Modifier.weight(1f)) { Text("Mở Notepad", textAlign = TextAlign.Center) }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = connect, enabled = state.canConnect, modifier = Modifier.fillMaxWidth()) { Text("Kết nối USB", textAlign = TextAlign.Center) }
-                    OutlinedButton(onClick = openNotepad, enabled = state.canOpenNotepad, modifier = Modifier.fillMaxWidth()) { Text("Mở Notepad", textAlign = TextAlign.Center) }
+            Row(Modifier.fillMaxWidth().height(32.dp).testTag("page-indicators"),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                repeat(2) { page ->
+                    Box(
+                        Modifier.width(48.dp).fillMaxHeight()
+                            .selectable(selected = pager.currentPage == page, enabled = !sliderLocked, role = Role.Tab,
+                                onClick = { scope.launch { pager.animateScrollToPage(page) } })
+                            .semantics { contentDescription = "Trang ${page + 1}" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(Modifier.size(if (pager.currentPage == page) 9.dp else 7.dp).background(
+                            if (pager.currentPage == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), CircleShape))
+                    }
                 }
             }
         }
-        state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
 @Composable
-private fun VolumeControls(state: UsbUiState, change: (Int) -> Unit, finish: () -> Unit, mute: () -> Unit) {
-    DashboardCard(Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Âm lượng máy tính", style = MaterialTheme.typography.titleMedium)
-            val level = state.displayedLevel
-            if (level == null) {
-                Text(if (state.connection == UsbConnectionState.CONNECTED) "Đang chờ đồng bộ…" else "Chưa đồng bộ",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text("$level%", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-                Slider(
-                    value = level.toFloat(),
-                    onValueChange = { change(it.roundToInt()) },
-                    onValueChangeFinished = finish,
-                    valueRange = 0f..100f,
-                    enabled = state.canControlVolume,
-                    modifier = Modifier.fillMaxWidth()
-                )
+private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -> Unit,
+    finish: () -> Unit, mute: () -> Unit, sliderTouch: (Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().testTag("overview-page")) {
+        val compact = maxHeight < 320.dp
+        val gap = if (compact) 6.dp else 10.dp
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
+            ConnectionHeader(state, connect, Modifier.fillMaxWidth().height(if (compact) 34.dp else 40.dp))
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                    val volumeHeight = (maxHeight * 0.48f).coerceIn(96.dp, 136.dp).coerceAtMost(maxHeight * 0.66f)
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                        ClockBatteryWidget(Modifier.weight(1f).fillMaxWidth())
+                        VolumeControls(state, change, finish, mute, sliderTouch, Modifier.fillMaxWidth().height(volumeHeight))
+                    }
+                }
+                CalendarWidget(Modifier.weight(1f).fillMaxHeight())
             }
-            FilledTonalButton(onClick = mute, enabled = state.canControlVolume && !state.mutePending, modifier = Modifier.fillMaxWidth()) {
-                Text(if (state.volume?.muted == true) "Bật tiếng" else "Tắt tiếng")
-            }
-            val message = state.volumeError ?: state.volumeMessage ?: if (state.settlingVolume) "Đang đồng bộ…" else null
-            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
 
-@Preview(showBackground = true, widthDp = 360, heightDp = 760)
 @Composable
-private fun DashboardPreview() {
-    USBDeckTheme { DashboardScreen(UsbUiState(), {}, {}, {}, {}, {}) }
+private fun ConnectionHeader(state: UsbUiState, connect: () -> Unit, modifier: Modifier) {
+    val connected = state.connection == UsbConnectionState.CONNECTED || state.connection == UsbConnectionState.CONNECTING
+    val color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AdaptiveText("USB Deck", Modifier.weight(1f).fillMaxHeight(), maxFontSize = 22.sp, style = MaterialTheme.typography.titleLarge)
+        Surface(Modifier.weight(1f).fillMaxHeight(), color = color.copy(alpha = 0.1f), shape = RoundedCornerShape(50)) {
+            Row(Modifier.padding(horizontal = 10.dp).semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = listOfNotNull(state.connection.label, state.message).joinToString(". ")
+            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(6.dp).background(color, CircleShape))
+                AdaptiveText(state.connection.label, Modifier.weight(1f).fillMaxHeight(), 14.sp, color)
+            }
+        }
+        if (state.canConnect) FilledTonalButton(onClick = connect, contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.width(128.dp).fillMaxHeight().testTag("connect-usb")) {
+            AdaptiveText("Kết nối USB", Modifier.fillMaxSize(), 14.sp, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VolumeControls(state: UsbUiState, change: (Int) -> Unit, finish: () -> Unit, mute: () -> Unit,
+    onTouch: (Boolean) -> Unit, modifier: Modifier) {
+    val currentTouch by rememberUpdatedState(onTouch)
+    val interactions = remember { MutableInteractionSource() }
+    DisposableEffect(Unit) { onDispose { currentTouch(false) } }
+    BoxWithConstraints(modifier) {
+        val compact = maxHeight < 116.dp
+        DashboardCard(Modifier.fillMaxSize(), if (compact) 4.dp else 8.dp) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val panelWidth = maxWidth
+                val headerHeight = minOf(32.dp, maxHeight * 0.36f)
+                val messageHeight = minOf(16.dp, maxHeight * 0.18f)
+                val gap = if (compact) 0.dp else 3.dp
+                val sliderHeight = (maxHeight - headerHeight - messageHeight - gap * 2).coerceAtLeast(1.dp)
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(Modifier.fillMaxWidth().height(headerHeight), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AdaptiveText("Âm lượng Windows", Modifier.weight(1f).fillMaxHeight(), 15.sp)
+                        AdaptiveText(state.displayedLevel?.let { "$it%" } ?: "—", Modifier.width(panelWidth * 0.16f).fillMaxHeight(),
+                            22.sp, MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
+                        FilledTonalButton(onClick = mute, enabled = state.canControlVolume && !state.mutePending,
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            modifier = Modifier.width(panelWidth * 0.29f).fillMaxHeight().testTag("volume-mute")) {
+                            AdaptiveText(if (state.volume?.muted == true) "Bật tiếng" else "Tắt tiếng",
+                                Modifier.fillMaxSize(), 14.sp, textAlign = TextAlign.Center)
+                        }
+                    }
+                    val gesture = if (state.canControlVolume) Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            currentTouch(true)
+                            try {
+                                do { val event = awaitPointerEvent(PointerEventPass.Final) }
+                                while (event.changes.any { it.pressed })
+                            } finally { currentTouch(false) }
+                        }
+                    } else Modifier
+                    Slider(
+                        value = (state.displayedLevel ?: 0).toFloat(), onValueChange = { change(it.roundToInt()) },
+                        onValueChangeFinished = finish, valueRange = 0f..100f, enabled = state.canControlVolume,
+                        interactionSource = interactions,
+                        thumb = { Box(Modifier.width(4.dp).height(minOf(40.dp, sliderHeight)).background(
+                            if (state.canControlVolume) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            RoundedCornerShape(3.dp))) },
+                        modifier = Modifier.fillMaxWidth().height(sliderHeight).then(gesture).testTag("volume-slider")
+                    )
+                    val message = state.volumeError ?: state.volumeMessage ?: when {
+                        state.settlingVolume -> "Đang đồng bộ…"
+                        state.displayedLevel == null -> "Chưa đồng bộ"
+                        else -> ""
+                    }
+                    AdaptiveText(message, Modifier.fillMaxWidth().height(messageHeight), 12.sp,
+                        MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                }
+            }
+        }
+    }
 }

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { UsbApi, UsbStatus } from '../shared/usb'
+import type { ButtonsApi, ButtonSnapshot } from '../shared/buttons'
 
 // Custom APIs for renderer
 const usb: UsbApi = {
@@ -12,7 +13,23 @@ const usb: UsbApi = {
     return () => ipcRenderer.removeListener('usb:status', listener)
   }
 }
-const api = { usb }
+const buttons: ButtonsApi = {
+  getSnapshot: () => ipcRenderer.invoke('buttons:get'),
+  add: (draft) => ipcRenderer.invoke('buttons:add', draft),
+  update: (id, draft) => ipcRenderer.invoke('buttons:update', id, draft),
+  remove: (id) => ipcRenderer.invoke('buttons:remove', id),
+  move: (id, direction) => ipcRenderer.invoke('buttons:move', id, direction),
+  selectExecutable: () => ipcRenderer.invoke('buttons:select-executable'),
+  selectFolder: () => ipcRenderer.invoke('buttons:select-folder'),
+  selectIcon: () => ipcRenderer.invoke('buttons:select-icon'),
+  onChange: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: ButtonSnapshot): void =>
+      callback(snapshot)
+    ipcRenderer.on('buttons:changed', listener)
+    return () => ipcRenderer.removeListener('buttons:changed', listener)
+  }
+}
+const api = { usb, buttons }
 
 // Use `contextBridge` APIs to expose Electron APIs to
 // renderer only if context isolation is enabled, otherwise

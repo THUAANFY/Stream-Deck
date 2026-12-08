@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -8,7 +8,10 @@ if (process.platform !== 'win32') {
   process.exit(0)
 }
 const root = fileURLToPath(new URL('../', import.meta.url))
-const source = join(root, 'native', 'volume-helper', 'Program.cs')
+const sourceDirectory = join(root, 'native', 'volume-helper')
+const sources = readdirSync(sourceDirectory)
+  .filter((file) => file.endsWith('.cs'))
+  .map((file) => join(sourceDirectory, file))
 const output = join(root, 'resources', 'volume-helper', 'UsbDeck.VolumeHelper.exe')
 const compiler = ['Framework64', 'Framework']
   .map((arch) =>
@@ -19,7 +22,10 @@ if (!compiler) throw new Error('Thiếu trình biên dịch .NET Framework 4.x c
 if (
   existsSync(output) &&
   statSync(output).mtimeMs >=
-    Math.max(statSync(source).mtimeMs, statSync(fileURLToPath(import.meta.url)).mtimeMs)
+    Math.max(
+      ...sources.map((source) => statSync(source).mtimeMs),
+      statSync(fileURLToPath(import.meta.url)).mtimeMs
+    )
 ) {
   console.log('Core Audio helper đã được build: ' + output)
   process.exit(0)
@@ -35,7 +41,7 @@ const result = spawnSync(
     '/codepage:65001',
     '/reference:System.Web.Extensions.dll',
     '/out:' + output,
-    source
+    ...sources
   ],
   { shell: false, windowsHide: true, stdio: 'inherit' }
 )

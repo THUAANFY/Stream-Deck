@@ -40,6 +40,8 @@ test(
       () => {}
     )
     try {
+      await assert.rejects(service.sendShortcut('Delete', ['Ctrl', 'Alt']), /Ctrl.*Alt.*Delete/)
+      await assert.rejects(service.sendShortcut('arbitrary key', []), /phím/i)
       const first = await service.getState()
       const second = await service.getState()
       assert.ok(first.level >= 0 && first.level <= 100)

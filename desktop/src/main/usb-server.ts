@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process'
 import { WebSocket, WebSocketServer } from 'ws'
+import { MAX_LAYOUT_BYTES } from '../shared/buttons.ts'
 import type { UsbStatus } from '../shared/usb'
 import type { VolumeController, VolumeState } from './volume-service'
+import type { ActionController } from './action-runner'
 
 const HOST = '127.0.0.1'
 const PORT = 8765
@@ -27,7 +29,8 @@ export function openNotepad(): Promise<void> {
 export function startUsbServer(
   onStatus: (status: UsbStatus) => void,
   launchNotepad: () => Promise<void> = openNotepad,
-  volume?: VolumeController
+  volume?: VolumeController,
+  actions?: ActionController
 ): { close: () => Promise<void> } {
   const server = new WebSocketServer({
     host: HOST,
@@ -52,9 +55,18 @@ export function startUsbServer(
 
   const send = (socket: WebSocket, message: object): void => {
     if (socket.readyState !== WebSocket.OPEN) return
-    socket.send(JSON.stringify(message), (error) => {
-      if (error) socket.terminate()
-    })
+    const payload = JSON.stringify(message)
+    socket.send(
+      Buffer.byteLength(payload, 'utf8') <= MAX_LAYOUT_BYTES
+        ? payload
+        : JSON.stringify({
+            type: 'error',
+            message: 'Bố cục vượt giới hạn 5 MB. Hãy giảm số nút hoặc chọn ảnh khác.'
+          }),
+      (error) => {
+        if (error) socket.terminate()
+      }
+    )
   }
 
   const publishVolume = (state: VolumeState): void => {
@@ -75,6 +87,11 @@ export function startUsbServer(
     if (changed) for (const socket of server.clients) send(socket, { type: 'volume_error', error })
   }
   const unsubscribeVolume = volume?.subscribe(publishVolume, publishVolumeError)
+  const unsubscribeActions = actions?.subscribe(() => {
+    if (!closed)
+      for (const socket of server.clients)
+        send(socket, { type: 'button_layout', buttons: actions.layout() })
+  })
 
   server.on('listening', publishClients)
   server.on('error', (error: NodeJS.ErrnoException) => {
@@ -102,6 +119,7 @@ export function startUsbServer(
     })
     publishClients()
     send(socket, { type: 'hello' })
+    if (actions) send(socket, { type: 'button_layout', buttons: actions.layout() })
     if (volume) {
       volume.watch(true)
       void volume.getState().then(
@@ -142,7 +160,7 @@ export function startUsbServer(
         send(socket, { type: 'error', message: 'Thông điệp phải là một đối tượng JSON.' })
         return
       }
-      const { type, requestId, level, muted } = message as Record<string, unknown>
+      const { type, requestId, level, muted, buttonId } = message as Record<string, unknown>
       if (
         typeof type !== 'string' ||
         typeof requestId !== 'string' ||
@@ -150,6 +168,33 @@ export function startUsbServer(
         requestId.length > 128
       ) {
         send(socket, { type: 'error', message: 'Thiếu hoặc sai kiểu type/requestId.' })
+        return
+      }
+      if (type === 'run_action') {
+        if (typeof buttonId !== 'string' || !buttonId.trim() || buttonId.length > 128 || !actions) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'ID nút không hợp lệ hoặc điều khiển chưa sẵn sàng.'
+          })
+          return
+        }
+        void Promise.resolve()
+          .then(() => actions.run(buttonId))
+          .then(
+            () => send(socket, { type: 'result', requestId, ok: true }),
+            (error: unknown) =>
+              send(socket, {
+                type: 'result',
+                requestId,
+                ok: false,
+                error:
+                  error instanceof Error
+                    ? error.message.slice(0, 160)
+                    : 'Không thực hiện được hành động.'
+              })
+          )
         return
       }
       if (type === 'get_volume' || type === 'set_volume' || type === 'set_mute') {
@@ -243,6 +288,7 @@ export function startUsbServer(
         closed = true
         clearInterval(heartbeat)
         unsubscribeVolume?.()
+        unsubscribeActions?.()
         volume?.watch(false)
         for (const socket of server.clients) socket.terminate()
         alive.clear()

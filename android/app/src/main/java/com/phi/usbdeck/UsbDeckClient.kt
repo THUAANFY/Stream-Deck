@@ -6,6 +6,9 @@ import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.phi.usbdeck.controls.QuickButton
+import com.phi.usbdeck.controls.MAX_LAYOUT_CHARS
+import com.phi.usbdeck.controls.validateLayout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -37,7 +40,10 @@ data class UsbUiState(
     val draftLevel: Int? = null,
     val draggingVolume: Boolean = false,
     val settlingVolume: Boolean = false,
-    val mutePending: Boolean = false
+    val mutePending: Boolean = false,
+    val buttons: List<QuickButton> = emptyList(),
+    val pendingButtonIds: Set<String> = emptySet(),
+    val actionMessage: String? = null
 ) {
     val canConnect: Boolean
         get() = connection == UsbConnectionState.DISCONNECTED || connection == UsbConnectionState.LOST
@@ -77,6 +83,8 @@ class UsbDeckClient {
     private var queuedLevel: Int? = null
     private var lastVolumeSendAt = 0L
     private var flushVolumeTask: Runnable? = null
+    private data class ActionRequest(val buttonId: String, val label: String, val timer: Runnable)
+    private val actionRequests = mutableMapOf<String, ActionRequest>()
 
     fun connect() {
         if (disposed || !state.canConnect) return
@@ -85,7 +93,7 @@ class UsbDeckClient {
         socket?.cancel()
         socket = null
         val token = ++generation
-        state = UsbUiState(connection = UsbConnectionState.CONNECTING)
+        state = UsbUiState(connection = UsbConnectionState.CONNECTING, buttons = state.buttons)
         helloTimeout = Runnable {
             if (token == generation) {
                 endConnection("Không nhận được hello. Kiểm tra desktop và ADB reverse rồi kết nối lại.")
@@ -143,6 +151,57 @@ class UsbDeckClient {
                 state = state.copy(isSending = false, message = "Quá thời gian chờ kết quả. Hãy kiểm tra Notepad trước khi thử lại.")
             }
         }.also { handler.postDelayed(it, 8000) }
+    }
+
+    fun runAction(buttonId: String) {
+        if (disposed || state.connection != UsbConnectionState.CONNECTED || buttonId in state.pendingButtonIds) return
+        val button = state.buttons.find { it.id == buttonId } ?: return
+        val id = UUID.randomUUID().toString()
+        val timer = Runnable { finishAction(id, false, "Quá thời gian chờ. Kiểm tra Windows trước khi thử lại.") }
+        actionRequests[id] = ActionRequest(buttonId, button.label, timer)
+        state = state.copy(pendingButtonIds = state.pendingButtonIds + buttonId, actionMessage = "Đang chạy ${button.label}…")
+        val payload = JSONObject().put("type", "run_action").put("requestId", id).put("buttonId", buttonId)
+        if (socket?.send(payload.toString()) != true) {
+            endConnection("Không gửi được lệnh. Hãy kết nối USB lại.")
+            return
+        }
+        handler.postDelayed(timer, 8000)
+    }
+
+    private fun finishAction(id: String, ok: Boolean, error: String?) {
+        val request = actionRequests.remove(id) ?: return
+        handler.removeCallbacks(request.timer)
+        state = state.copy(
+            pendingButtonIds = state.pendingButtonIds - request.buttonId,
+            actionMessage = if (ok) "Đã thực hiện: ${request.label}" else "${request.label}: ${error ?: "Thao tác thất bại."}"
+        )
+    }
+
+    private fun receiveLayout(message: JSONObject) {
+        val buttons = try {
+            val array = message.getJSONArray("buttons")
+            require(array.length() <= 64)
+            validateLayout((0 until array.length()).map { index ->
+                val entry = array.getJSONObject(index)
+                val id = entry.opt("id")
+                val label = entry.opt("label")
+                val icon = entry.opt("icon")
+                val order = entry.opt("order")
+                val actionType = if (entry.has("actionType")) entry.opt("actionType") else "application"
+                val imageData = if (entry.has("imageData")) entry.opt("imageData") else null
+                require(id is String && label is String && icon is String && order is Int)
+                require(actionType is String && (imageData == null || imageData is String))
+                QuickButton(id, label, icon, order, actionType, imageData as? String)
+            })
+        } catch (_: Exception) {
+            state = state.copy(actionMessage = "Bố cục từ Windows không hợp lệ. Hãy lưu lại trên Windows.")
+            return
+        }
+        val ids = buttons.map { it.id }.toSet()
+        actionRequests.filterValues { it.buttonId !in ids }.keys.toList().forEach { id ->
+            finishAction(id, false, "Nút đã bị xóa trên Windows.")
+        }
+        state = state.copy(buttons = buttons)
     }
 
     fun changeVolume(level: Int) {
@@ -242,7 +301,7 @@ class UsbDeckClient {
     }
 
     private fun handleMessage(text: String) {
-        if (text.length > 4096) {
+        if (text.length > MAX_LAYOUT_CHARS) {
             endConnection("Lỗi: phản hồi từ Windows quá dài.")
             return
         }
@@ -253,6 +312,7 @@ class UsbDeckClient {
             return
         }
         when (message.opt("type")) {
+            "button_layout" -> if (state.connection == UsbConnectionState.CONNECTED) receiveLayout(message)
             "volume_state" -> {
                 val level = message.opt("level")
                 val muted = message.opt("muted")
@@ -277,7 +337,7 @@ class UsbDeckClient {
                 if (state.connection == UsbConnectionState.CONNECTING) {
                     helloTimeout?.let(handler::removeCallbacks)
                     helloTimeout = null
-                    state = UsbUiState(connection = UsbConnectionState.CONNECTED)
+                    state = UsbUiState(connection = UsbConnectionState.CONNECTED, buttons = state.buttons)
                 }
             }
             "result" -> {
@@ -285,6 +345,10 @@ class UsbDeckClient {
                 val ok = message.opt("ok")
                 if (requestId !is String || ok !is Boolean || (!ok && message.opt("error") !is String)) {
                     endConnection("Lỗi: phản hồi kết quả sai định dạng.")
+                    return
+                }
+                if (actionRequests.containsKey(requestId)) {
+                    finishAction(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
                 }
                 if (volumeRequests.containsKey(requestId)) {
@@ -307,6 +371,8 @@ class UsbDeckClient {
     }
 
     private fun clearTimers() {
+        actionRequests.values.forEach { handler.removeCallbacks(it.timer) }
+        actionRequests.clear()
         clearVolumeWork()
         helloTimeout?.let(handler::removeCallbacks)
         resultTimeout?.let(handler::removeCallbacks)
@@ -320,7 +386,11 @@ class UsbDeckClient {
         clearTimers()
         socket?.cancel()
         socket = null
-        state = UsbUiState(connection = UsbConnectionState.LOST, message = message, volume = state.volume)
+        state = UsbUiState(
+            connection = UsbConnectionState.LOST, message = message, volume = state.volume,
+            buttons = state.buttons,
+            actionMessage = if (state.pendingButtonIds.isNotEmpty()) "Mất kết nối khi chờ kết quả. Kiểm tra Windows trước khi thử lại." else state.actionMessage
+        )
     }
 
     fun disconnectForBackground() {

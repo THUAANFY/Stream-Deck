@@ -55,6 +55,16 @@ namespace UsbDeck.VolumeHelper
                         {
                             id = command.ContainsKey("id") ? command["id"] as string : null;
                             if (String.IsNullOrWhiteSpace(id)) throw new ArgumentException("Thiếu ID helper.");
+                            if (type == "send_shortcut")
+                            {
+                                object key, modifiers;
+                                if (!command.TryGetValue("key", out key) || !command.TryGetValue("modifiers", out modifiers))
+                                    throw new ArgumentException("Thiếu tổ hợp phím.");
+                                KeyboardInput.Send(key, modifiers);
+                                Write(new { id = id, ok = true });
+                            }
+                            else
+                            {
                             if (type == "set_volume")
                             {
                                 if (!command.ContainsKey("level") || !(command["level"] is int) || (int)command["level"] < 0 || (int)command["level"] > 100)
@@ -74,6 +84,7 @@ namespace UsbDeck.VolumeHelper
                             using (var endpoint = new Endpoint()) state = endpoint.Read();
                             lastSnapshot = state.Snapshot;
                             Write(new { id = id, ok = true, state = state });
+                            }
                         }
                     }
                     catch (Exception error)
@@ -112,7 +123,7 @@ namespace UsbDeck.VolumeHelper
                     return "Không có thiết bị phát mặc định khả dụng trên Windows.";
                 return "Không truy cập được Core Audio (0x" + com.ErrorCode.ToString("X8") + ").";
             }
-            return error is ArgumentException ? error.Message : "Helper âm lượng gặp lỗi. Hãy mở lại USB Deck.";
+            return error is ArgumentException || error is InvalidOperationException ? error.Message : "Helper Windows gặp lỗi. Hãy mở lại USB Deck.";
         }
     }
 
