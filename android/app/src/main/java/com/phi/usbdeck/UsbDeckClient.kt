@@ -1,0 +1,339 @@
+package com.phi.usbdeck
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONException
+import org.json.JSONObject
+import java.net.Proxy
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+enum class UsbConnectionState(val label: String) {
+    DISCONNECTED("Chưa kết nối"),
+    CONNECTING("Đang kết nối"),
+    CONNECTED("Đã kết nối"),
+    LOST("Mất kết nối")
+}
+
+data class ComputerVolume(val level: Int, val muted: Boolean, val revision: Long)
+
+data class UsbUiState(
+    val connection: UsbConnectionState = UsbConnectionState.DISCONNECTED,
+    val isSending: Boolean = false,
+    val message: String? = null,
+    val volume: ComputerVolume? = null,
+    val volumeError: String? = null,
+    val volumeMessage: String? = null,
+    val draftLevel: Int? = null,
+    val draggingVolume: Boolean = false,
+    val settlingVolume: Boolean = false,
+    val mutePending: Boolean = false
+) {
+    val canConnect: Boolean
+        get() = connection == UsbConnectionState.DISCONNECTED || connection == UsbConnectionState.LOST
+    val canOpenNotepad: Boolean
+        get() = connection == UsbConnectionState.CONNECTED && !isSending
+    val canControlVolume: Boolean
+        get() = connection == UsbConnectionState.CONNECTED && volume != null && volumeError == null
+    val displayedLevel: Int?
+        get() = if (draggingVolume || settlingVolume) draftLevel ?: volume?.level else volume?.level
+}
+
+/** UI state and timers run on the main thread; stale socket callbacks are ignored. */
+class UsbDeckClient {
+    var state by mutableStateOf(UsbUiState())
+        private set
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val client = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(3, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+    private var socket: WebSocket? = null
+    private var generation = 0L
+    private var disposed = false
+    private var pendingRequestId: String? = null
+    private var helloTimeout: Runnable? = null
+    private var resultTimeout: Runnable? = null
+    private enum class VolumePhase { INTERMEDIATE, FINAL, REFRESH, MUTE }
+    private data class VolumeRequest(val phase: VolumePhase, val gesture: Long, val timer: Runnable)
+    private val volumeRequests = mutableMapOf<String, VolumeRequest>()
+    private var volumeGesture = 0L
+    private var lastVolumeRevision = -1L
+    private var volumeInFlight: String? = null
+    private var queuedLevel: Int? = null
+    private var lastVolumeSendAt = 0L
+    private var flushVolumeTask: Runnable? = null
+
+    fun connect() {
+        if (disposed || !state.canConnect) return
+        clearTimers()
+        lastVolumeRevision = -1L
+        socket?.cancel()
+        socket = null
+        val token = ++generation
+        state = UsbUiState(connection = UsbConnectionState.CONNECTING)
+        helloTimeout = Runnable {
+            if (token == generation) {
+                endConnection("Không nhận được hello. Kiểm tra desktop và ADB reverse rồi kết nối lại.")
+            }
+        }.also { handler.postDelayed(it, 8000) }
+
+        socket = client.newWebSocket(
+            Request.Builder().url("ws://127.0.0.1:8765").build(),
+            object : WebSocketListener() {
+                private fun onCurrentSocket(webSocket: WebSocket, action: () -> Unit) {
+                    handler.post {
+                        if (!disposed && token == generation && socket === webSocket) action()
+                    }
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    onCurrentSocket(webSocket) { handleMessage(text) }
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    onCurrentSocket(webSocket) { endConnection("Lỗi: Windows gửi dữ liệu không phải JSON văn bản.") }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
+                    onCurrentSocket(webSocket) { endConnection("Kết nối đã đóng. Bạn có thể kết nối USB lại.") }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    onCurrentSocket(webSocket) { endConnection("Kết nối đã đóng. Bạn có thể kết nối USB lại.") }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    onCurrentSocket(webSocket) {
+                        endConnection("Lỗi kết nối: ${t.message?.take(100) ?: "WebSocket không khả dụng"}. Kiểm tra cáp, desktop và ADB reverse.")
+                    }
+                }
+            }
+        )
+    }
+
+    fun openNotepad() {
+        if (disposed || !state.canOpenNotepad) return
+        val requestId = UUID.randomUUID().toString()
+        pendingRequestId = requestId
+        state = state.copy(isSending = true, message = "Đang chờ Windows mở Notepad…")
+        val payload = JSONObject().put("type", "open_notepad").put("requestId", requestId).toString()
+        if (socket?.send(payload) != true) {
+            endConnection("Không gửi được lệnh. Hãy kết nối USB lại.")
+            return
+        }
+        resultTimeout = Runnable {
+            if (pendingRequestId == requestId) {
+                pendingRequestId = null
+                state = state.copy(isSending = false, message = "Quá thời gian chờ kết quả. Hãy kiểm tra Notepad trước khi thử lại.")
+            }
+        }.also { handler.postDelayed(it, 8000) }
+    }
+
+    fun changeVolume(level: Int) {
+        if (disposed || !state.canControlVolume) return
+        if (!state.draggingVolume) ++volumeGesture
+        state = state.copy(
+            draftLevel = level.coerceIn(0, 100), draggingVolume = true,
+            settlingVolume = false, volumeMessage = null
+        )
+        queuedLevel = state.draftLevel
+        scheduleVolumeFlush()
+    }
+
+    fun finishVolumeChange() {
+        if (!state.draggingVolume) return
+        val finalLevel = state.draftLevel ?: return
+        flushVolumeTask?.let(handler::removeCallbacks)
+        flushVolumeTask = null
+        queuedLevel = null
+        state = state.copy(draggingVolume = false, settlingVolume = true)
+        // Bypass the intermediate throttle on release; the final value goes out immediately.
+        sendVolumeRequest("set_volume", JSONObject().put("level", finalLevel), VolumePhase.FINAL)
+    }
+
+    fun toggleMute() {
+        if (!state.canControlVolume || state.mutePending) return
+        val muted = state.volume?.muted ?: return
+        state = state.copy(mutePending = true, volumeMessage = null)
+        sendVolumeRequest("set_mute", JSONObject().put("muted", !muted), VolumePhase.MUTE)
+    }
+
+    private fun scheduleVolumeFlush() {
+        if (queuedLevel == null || volumeInFlight != null || !state.draggingVolume || !state.canControlVolume) return
+        flushVolumeTask?.let(handler::removeCallbacks)
+        val delay = (120L - (SystemClock.uptimeMillis() - lastVolumeSendAt)).coerceAtLeast(0L)
+        if (delay == 0L) flushVolume()
+        else flushVolumeTask = Runnable { flushVolumeTask = null; flushVolume() }.also { handler.postDelayed(it, delay) }
+    }
+
+    private fun flushVolume() {
+        if (volumeInFlight != null || !state.draggingVolume || !state.canControlVolume) return
+        val level = queuedLevel ?: return
+        queuedLevel = null
+        lastVolumeSendAt = SystemClock.uptimeMillis()
+        volumeInFlight = sendVolumeRequest("set_volume", JSONObject().put("level", level), VolumePhase.INTERMEDIATE)
+    }
+
+    private fun sendVolumeRequest(type: String, fields: JSONObject, phase: VolumePhase): String? {
+        if (state.connection != UsbConnectionState.CONNECTED) return null
+        if (volumeRequests.size >= 16) {
+            state = state.copy(draggingVolume = false, settlingVolume = false, mutePending = false, volumeMessage = "Âm lượng đang bận. Hãy thử lại.")
+            return null
+        }
+        val id = UUID.randomUUID().toString()
+        val timer = Runnable { finishVolumeRequest(id, false, "Quá thời gian chờ âm lượng. Hãy thử lại.") }
+        volumeRequests[id] = VolumeRequest(phase, volumeGesture, timer)
+        fields.put("type", type).put("requestId", id)
+        if (socket?.send(fields.toString()) != true) {
+            endConnection("Không gửi được lệnh âm lượng. Hãy kết nối USB lại.")
+            return null
+        }
+        handler.postDelayed(timer, 8000)
+        return id
+    }
+
+    private fun finishVolumeRequest(id: String, ok: Boolean, error: String?) {
+        val request = volumeRequests.remove(id) ?: return
+        handler.removeCallbacks(request.timer)
+        if (volumeInFlight == id) volumeInFlight = null
+        when (request.phase) {
+            VolumePhase.INTERMEDIATE -> {
+                if (!ok && request.gesture == volumeGesture) state = state.copy(volumeMessage = error)
+                scheduleVolumeFlush()
+            }
+            VolumePhase.FINAL -> if (request.gesture == volumeGesture && !state.draggingVolume) {
+                if (ok) {
+                    // A fresh read is queued after the final write and all earlier slider writes.
+                    sendVolumeRequest("get_volume", JSONObject(), VolumePhase.REFRESH)
+                } else state = state.copy(settlingVolume = false, volumeMessage = error)
+            }
+            VolumePhase.REFRESH -> if (request.gesture == volumeGesture && !state.draggingVolume) {
+                state = state.copy(settlingVolume = false, draftLevel = state.volume?.level, volumeMessage = if (ok) null else error)
+            }
+            VolumePhase.MUTE -> state = state.copy(mutePending = false, volumeMessage = if (ok) null else error)
+        }
+    }
+
+    private fun clearVolumeWork() {
+        ++volumeGesture
+        flushVolumeTask?.let(handler::removeCallbacks)
+        flushVolumeTask = null
+        queuedLevel = null
+        volumeInFlight = null
+        for (request in volumeRequests.values) handler.removeCallbacks(request.timer)
+        volumeRequests.clear()
+        lastVolumeSendAt = 0L
+    }
+
+    private fun handleMessage(text: String) {
+        if (text.length > 4096) {
+            endConnection("Lỗi: phản hồi từ Windows quá dài.")
+            return
+        }
+        val message = try {
+            JSONObject(text)
+        } catch (_: JSONException) {
+            endConnection("Lỗi: Windows gửi JSON không hợp lệ.")
+            return
+        }
+        when (message.opt("type")) {
+            "volume_state" -> {
+                val level = message.opt("level")
+                val muted = message.opt("muted")
+                val revision = message.opt("revision")
+                if (level !is Int || level !in 0..100 || muted !is Boolean || (revision !is Int && revision !is Long)) {
+                    endConnection("Lỗi: trạng thái âm lượng sai định dạng.")
+                    return
+                }
+                val version = (revision as Number).toLong()
+                if (version < 0 || version < lastVolumeRevision) return
+                lastVolumeRevision = version
+                state = state.copy(volume = ComputerVolume(level, muted, version), volumeError = null)
+            }
+            "volume_error" -> {
+                clearVolumeWork()
+                state = state.copy(
+                    volumeError = (message.opt("error") as? String)?.take(160) ?: "Không đọc được âm lượng Windows.",
+                    draggingVolume = false, settlingVolume = false, mutePending = false
+                )
+            }
+            "hello" -> {
+                if (state.connection == UsbConnectionState.CONNECTING) {
+                    helloTimeout?.let(handler::removeCallbacks)
+                    helloTimeout = null
+                    state = UsbUiState(connection = UsbConnectionState.CONNECTED)
+                }
+            }
+            "result" -> {
+                val requestId = message.opt("requestId")
+                val ok = message.opt("ok")
+                if (requestId !is String || ok !is Boolean || (!ok && message.opt("error") !is String)) {
+                    endConnection("Lỗi: phản hồi kết quả sai định dạng.")
+                    return
+                }
+                if (volumeRequests.containsKey(requestId)) {
+                    finishVolumeRequest(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
+                // Ignore late responses and responses intended for a different request.
+                if (requestId != pendingRequestId) return
+                resultTimeout?.let(handler::removeCallbacks)
+                resultTimeout = null
+                pendingRequestId = null
+                state = state.copy(
+                    isSending = false,
+                    message = if (ok) "Đã mở Notepad" else "Lỗi: ${message.getString("error").take(160)}"
+                )
+            }
+            "error" -> endConnection("Lỗi giao thức: ${(message.opt("message") as? String)?.take(160) ?: "Phản hồi không hợp lệ"}")
+            else -> endConnection("Lỗi: loại thông điệp từ Windows không được hỗ trợ.")
+        }
+    }
+
+    private fun clearTimers() {
+        clearVolumeWork()
+        helloTimeout?.let(handler::removeCallbacks)
+        resultTimeout?.let(handler::removeCallbacks)
+        helloTimeout = null
+        resultTimeout = null
+        pendingRequestId = null
+    }
+
+    private fun endConnection(message: String) {
+        ++generation
+        clearTimers()
+        socket?.cancel()
+        socket = null
+        state = UsbUiState(connection = UsbConnectionState.LOST, message = message, volume = state.volume)
+    }
+
+    fun disconnectForBackground() {
+        if (!state.canConnect) endConnection("Ứng dụng đã chuyển nền. Bấm Kết nối USB khi quay lại.")
+    }
+
+    fun close() {
+        disposed = true
+        ++generation
+        clearTimers()
+        socket?.cancel()
+        socket = null
+        client.connectionPool.evictAll()
+        client.dispatcher.executorService.shutdown()
+    }
+}

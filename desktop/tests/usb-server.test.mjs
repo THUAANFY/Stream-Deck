@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict'
+import { once, on } from 'node:events'
+import { createServer } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
+import test from 'node:test'
+import { WebSocket } from 'ws'
+import { startUsbServer } from '../src/main/usb-server.ts'
+
+async function waitFor(predicate, timeout = 2000) {
+  const deadline = Date.now() + timeout
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for state')
+    await delay(10)
+  }
+}
+
+async function start(t, launch = async () => {}, volume) {
+  const statuses = []
+  const server = startUsbServer((status) => statuses.push(status), launch, volume)
+  t.after(() => server.close())
+  await waitFor(() => statuses.length > 0)
+  assert.equal(statuses.at(-1).state, 'waiting')
+  return { server, statuses }
+}
+
+async function connect(t, options = {}) {
+  const socket = new WebSocket('ws://127.0.0.1:8765', options)
+  socket.on('error', () => {})
+  const messages = on(socket, 'message', { signal: AbortSignal.timeout(15000) })
+  t.after(async () => {
+    socket.terminate()
+    await messages.return()
+  })
+  await once(socket, 'open')
+  const receive = async () => JSON.parse((await messages.next()).value[0].toString())
+  assert.deepEqual(await receive(), { type: 'hello' })
+  return { socket, receive }
+}
+
+test('validates messages; preserves request ID and waits for launch confirmation', async (t) => {
+  let launches = 0
+  let confirmLaunch
+  const { server, statuses } = await start(t, (...args) => {
+    assert.deepEqual(args, [])
+    launches++
+    return new Promise((resolve) => {
+      confirmLaunch = resolve
+    })
+  })
+  const { socket, receive } = await connect(t)
+  assert.equal(statuses.at(-1).state, 'connected')
+  for (const message of [
+    '{',
+    'null',
+    '[]',
+    '42',
+    '{}',
+    '{"type":42,"requestId":"a"}',
+    '{"type":"open_notepad","requestId":42}',
+    '{"type":"open_notepad","requestId":" "}',
+    JSON.stringify({ type: 'open_notepad', requestId: 'x'.repeat(129) })
+  ]) {
+    socket.send(message)
+    assert.equal((await receive()).type, 'error')
+  }
+  socket.send(Buffer.from('{}'))
+  assert.equal((await receive()).type, 'error')
+  socket.send(JSON.stringify({ type: 'run_shell', requestId: 'unknown' }))
+  assert.deepEqual(await receive(), {
+    type: 'result',
+    requestId: 'unknown',
+    ok: false,
+    error: 'Lệnh không được hỗ trợ.'
+  })
+  assert.equal(launches, 0)
+
+  socket.send(
+    JSON.stringify({
+      type: 'open_notepad',
+      requestId: 'request-1',
+      program: 'cmd.exe',
+      args: ['/c', 'ignored']
+    })
+  )
+  await waitFor(() => launches === 1)
+  let received = false
+  const result = receive().then((value) => {
+    received = true
+    return value
+  })
+  await delay(30)
+  assert.equal(received, false)
+  confirmLaunch()
+  assert.deepEqual(await result, { type: 'result', requestId: 'request-1', ok: true })
+  socket.close()
+  await once(socket, 'close')
+  await waitFor(() => statuses.at(-1).state === 'waiting')
+  const second = await connect(t)
+  const disconnected = once(second.socket, 'close')
+  await server.close()
+  await disconnected
+  await server.close() // shutdown is safe to call twice
+})
+
+test('reports process launch failures without losing the WebSocket server', async (t) => {
+  await start(t, () => {
+    throw new Error('Không khởi chạy được Notepad (ENOENT)')
+  })
+  const { socket, receive } = await connect(t)
+  socket.send(JSON.stringify({ type: 'open_notepad', requestId: 'failed-launch' }))
+  assert.deepEqual(await receive(), {
+    type: 'result',
+    requestId: 'failed-launch',
+    ok: false,
+    error: 'Không khởi chạy được Notepad (ENOENT)'
+  })
+  socket.send('{')
+  assert.equal((await receive()).type, 'error')
+})
+
+test('a busy port becomes a visible error and can be shut down safely', async (t) => {
+  const blocker = createServer()
+  blocker.listen(8765, '127.0.0.1')
+  await once(blocker, 'listening')
+  t.after(() => new Promise((resolve) => blocker.close(resolve)))
+  let status
+  const server = startUsbServer((next) => {
+    status = next
+  })
+  t.after(() => server.close())
+  await waitFor(() => status?.state === 'error')
+  assert.match(status.message, /8765/)
+  await server.close()
+})
+
+test('oversized messages close only the offending client', async (t) => {
+  await start(t)
+  const { socket } = await connect(t)
+  const closed = once(socket, 'close')
+  socket.send('x'.repeat(4097))
+  await closed
+  await connect(t)
+})
+
+test(
+  'heartbeat detects an unresponsive tunnel and allows reconnection',
+  { timeout: 15000 },
+  async (t) => {
+    const { statuses } = await start(t)
+    const { socket } = await connect(t, { autoPong: false })
+    await once(socket, 'close')
+    await waitFor(() => statuses.at(-1).state === 'waiting')
+    await connect(t)
+  }
+)
+
+class FakeVolume {
+  current = { level: 46, muted: false, revision: 0 }
+  listeners = new Set()
+  watching = []
+  writes = []
+  failure
+
+  emit(fields = {}) {
+    this.current = { ...this.current, ...fields, revision: this.current.revision + 1 }
+    for (const listener of this.listeners) listener.state(this.current)
+    return this.current
+  }
+  async getState() {
+    if (this.failure) throw new Error(this.failure)
+    return this.emit()
+  }
+  async setLevel(level) {
+    if (this.failure) throw new Error(this.failure)
+    this.writes.push(['level', level])
+    return this.emit({ level: Math.round(level / 5) * 5 }) // Device quantization: measured != requested.
+  }
+  async setMuted(muted) {
+    if (this.failure) throw new Error(this.failure)
+    this.writes.push(['muted', muted])
+    return this.emit({ muted })
+  }
+  watch(enabled) {
+    this.watching.push(enabled)
+  }
+  subscribe(state, error) {
+    const listener = { state, error }
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+  async close() {
+    this.listeners.clear()
+  }
+}
+
+async function receiveUntil(receive, predicate) {
+  for (let i = 0; i < 30; i++) {
+    const message = await receive()
+    if (predicate(message)) return message
+  }
+  throw new Error('Expected protocol message was not found')
+}
+
+test('volume commands validate input, read actual state and keep mute independent', async (t) => {
+  const volume = new FakeVolume()
+  await start(t, undefined, volume)
+  const { socket, receive } = await connect(t)
+  assert.equal((await receiveUntil(receive, (m) => m.type === 'volume_state')).level, 46)
+  for (const [type, fields] of [
+    ['set_volume', { level: -1 }],
+    ['set_volume', { level: 101 }],
+    ['set_volume', { level: 2.5 }],
+    ['set_volume', { level: '35' }],
+    ['set_volume', {}],
+    ['set_mute', { muted: 1 }],
+    ['set_mute', { muted: 'false' }]
+  ]) {
+    const requestId = 'invalid-' + JSON.stringify(fields)
+    socket.send(JSON.stringify({ type, requestId, ...fields }))
+    const reply = await receiveUntil(
+      receive,
+      (m) => m.type === 'result' && m.requestId === requestId
+    )
+    assert.equal(reply.ok, false)
+  }
+  assert.deepEqual(volume.writes, [])
+  socket.send(JSON.stringify({ type: 'set_mute', requestId: 'mute', muted: true }))
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'mute')).ok, true)
+  assert.equal(volume.current.muted, true)
+  socket.send(JSON.stringify({ type: 'set_volume', requestId: 'volume', level: 37 }))
+  const measured = await receiveUntil(receive, (m) => m.type === 'volume_state' && m.level === 35)
+  assert.equal(measured.muted, true)
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'volume')).ok, true)
+  assert.equal(volume.current.level, 35)
+  assert.equal(volume.current.muted, true)
+  socket.send(JSON.stringify({ type: 'set_mute', requestId: 'unmute', muted: false }))
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'unmute')).ok, true)
+  assert.equal(volume.current.level, 35)
+})
+
+test('external volume changes broadcast only on change; watching stops after the last client', async (t) => {
+  const volume = new FakeVolume()
+  await start(t, undefined, volume)
+  const first = await connect(t)
+  await receiveUntil(first.receive, (m) => m.type === 'volume_state')
+  const second = await connect(t)
+  await receiveUntil(second.receive, (m) => m.type === 'volume_state')
+  await delay(30)
+  const events = []
+  second.socket.on('message', (data) => events.push(JSON.parse(data)))
+  volume.emit() // Same measured values, newer revision: no broadcast.
+  await delay(30)
+  assert.equal(events.length, 0)
+  volume.emit({ level: 70, muted: true })
+  await waitFor(() => events.length === 1)
+  assert.equal(events[0].level, 70)
+  const firstClosed = once(first.socket, 'close')
+  first.socket.close()
+  await firstClosed
+  assert.ok(!volume.watching.includes(false))
+  const secondClosed = once(second.socket, 'close')
+  second.socket.close()
+  await secondClosed
+  await waitFor(() => volume.watching.at(-1) === false)
+  const reconnect = await connect(t)
+  assert.equal((await receiveUntil(reconnect.receive, (m) => m.type === 'volume_state')).level, 70)
+})
+
+test('an unavailable endpoint reports a volume error while Notepad remains usable', async (t) => {
+  const volume = new FakeVolume()
+  volume.failure = 'Không có thiết bị phát mặc định khả dụng trên Windows.'
+  let launches = 0
+  await start(
+    t,
+    async () => {
+      launches++
+    },
+    volume
+  )
+  const { socket, receive } = await connect(t)
+  assert.equal(
+    (await receiveUntil(receive, (m) => m.type === 'volume_error')).error,
+    volume.failure
+  )
+  socket.send(JSON.stringify({ type: 'get_volume', requestId: 'unavailable' }))
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'unavailable')).ok, false)
+  socket.send(JSON.stringify({ type: 'open_notepad', requestId: 'notepad-still-works' }))
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'notepad-still-works')).ok, true)
+  assert.equal(launches, 1)
+  volume.failure = undefined
+  volume.emit({ level: 60 })
+  assert.equal((await receiveUntil(receive, (m) => m.type === 'volume_state')).level, 60)
+})
+
+test('late command snapshots cannot overwrite a newer measured volume state', async (t) => {
+  const volume = new FakeVolume()
+  await start(t, undefined, volume)
+  const { socket, receive } = await connect(t)
+  await receiveUntil(receive, (m) => m.type === 'volume_state')
+  let finish
+  volume.setLevel = () => {
+    const old = { ...volume.current, level: 30 }
+    return new Promise((resolve) => {
+      finish = () => resolve(old)
+    })
+  }
+  socket.send(JSON.stringify({ type: 'set_volume', requestId: 'late', level: 30 }))
+  await waitFor(() => finish)
+  volume.emit({ level: 70 })
+  finish()
+  const states = []
+  await receiveUntil(
+    async () => {
+      const message = await receive()
+      if (message.type === 'volume_state') states.push(message.level)
+      return message
+    },
+    (m) => m.requestId === 'late'
+  )
+  assert.ok(states.includes(70))
+  assert.ok(!states.includes(30))
+})

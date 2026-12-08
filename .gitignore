@@ -1,0 +1,32 @@
+# Dependencies and desktop output (keep package-lock.json)
+node_modules/
+desktop/out/
+desktop/dist/
+desktop/resources/volume-helper/
+*.tsbuildinfo
+.eslintcache
+
+# Android / Gradle (keep gradle/wrapper and desktop/build icons)
+.gradle/
+.kotlin/
+android/**/build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Machine-specific settings and caches
+.idea/
+.vscode/
+.tools/
+.npm-cache/
+.gradle-cache/
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+*.tmp.xml
+.DS_Store
+Thumbs.db

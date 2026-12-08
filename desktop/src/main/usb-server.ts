@@ -1,0 +1,254 @@
+import { spawn } from 'node:child_process'
+import { WebSocket, WebSocketServer } from 'ws'
+import type { UsbStatus } from '../shared/usb'
+import type { VolumeController, VolumeState } from './volume-service'
+
+const HOST = '127.0.0.1'
+const PORT = 8765
+
+/** Resolve only after the OS confirms creation of the fixed executable. */
+export function openNotepad(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (process.platform !== 'win32') {
+      reject(new Error('Mở Notepad chỉ hỗ trợ trên Windows'))
+      return
+    }
+    const child = spawn('notepad.exe', [], { shell: false, stdio: 'ignore' })
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      reject(new Error(`Không khởi chạy được Notepad (${error.code ?? 'lỗi tiến trình'})`))
+    })
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
+
+export function startUsbServer(
+  onStatus: (status: UsbStatus) => void,
+  launchNotepad: () => Promise<void> = openNotepad,
+  volume?: VolumeController
+): { close: () => Promise<void> } {
+  const server = new WebSocketServer({
+    host: HOST,
+    port: PORT,
+    maxPayload: 4096,
+    perMessageDeflate: false
+  })
+  const alive = new Set<WebSocket>()
+  let closed = false
+  let failed = false
+  let closing: Promise<void> | undefined
+  let volumeState: VolumeState | undefined
+  let lastVolumeRevision = 0
+  let volumeError: string | undefined
+
+  const publishClients = (): void => {
+    if (!closed && !failed) {
+      const connected = [...server.clients].some((socket) => socket.readyState === WebSocket.OPEN)
+      onStatus({ state: connected ? 'connected' : 'waiting' })
+    }
+  }
+
+  const send = (socket: WebSocket, message: object): void => {
+    if (socket.readyState !== WebSocket.OPEN) return
+    socket.send(JSON.stringify(message), (error) => {
+      if (error) socket.terminate()
+    })
+  }
+
+  const publishVolume = (state: VolumeState): void => {
+    if (closed || state.revision <= lastVolumeRevision) return
+    lastVolumeRevision = state.revision
+    const changed =
+      !volumeState || volumeState.level !== state.level || volumeState.muted !== state.muted
+    volumeState = state
+    volumeError = undefined
+    if (changed)
+      for (const socket of server.clients) send(socket, { type: 'volume_state', ...state })
+  }
+  const publishVolumeError = (error: string): void => {
+    if (closed) return
+    const changed = volumeError !== error
+    volumeState = undefined
+    volumeError = error
+    if (changed) for (const socket of server.clients) send(socket, { type: 'volume_error', error })
+  }
+  const unsubscribeVolume = volume?.subscribe(publishVolume, publishVolumeError)
+
+  server.on('listening', publishClients)
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    failed = true
+    onStatus({
+      state: 'error',
+      message:
+        error.code === 'EADDRINUSE'
+          ? 'Cổng 8765 đang bận. Đóng app dùng cổng rồi mở lại USB Deck.'
+          : 'Không thể mở máy chủ USB tại 127.0.0.1:8765.'
+    })
+    for (const socket of server.clients) socket.terminate()
+    volume?.watch(false)
+  })
+
+  server.on('connection', (socket) => {
+    alive.add(socket)
+    socket.on('error', () => socket.terminate())
+    socket.on('pong', () => alive.add(socket))
+    socket.on('close', () => {
+      alive.delete(socket)
+      publishClients()
+      if (![...server.clients].some((client) => client.readyState === WebSocket.OPEN))
+        volume?.watch(false)
+    })
+    publishClients()
+    send(socket, { type: 'hello' })
+    if (volume) {
+      volume.watch(true)
+      void volume.getState().then(
+        (state) => {
+          publishVolume(state)
+          if (volumeState) send(socket, { type: 'volume_state', ...volumeState })
+          else
+            send(socket, {
+              type: 'volume_error',
+              error: volumeError ?? 'Không đọc được âm lượng Windows.'
+            })
+        },
+        (error: unknown) => {
+          send(socket, {
+            type: 'volume_error',
+            error:
+              error instanceof Error
+                ? error.message.slice(0, 160)
+                : 'Không đọc được âm lượng Windows.'
+          })
+        }
+      )
+    }
+
+    socket.on('message', (data, isBinary) => {
+      if (isBinary) {
+        send(socket, { type: 'error', message: 'Chỉ chấp nhận thông điệp JSON dạng văn bản.' })
+        return
+      }
+      let message: unknown
+      try {
+        message = JSON.parse(data.toString())
+      } catch {
+        send(socket, { type: 'error', message: 'JSON không hợp lệ.' })
+        return
+      }
+      if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+        send(socket, { type: 'error', message: 'Thông điệp phải là một đối tượng JSON.' })
+        return
+      }
+      const { type, requestId, level, muted } = message as Record<string, unknown>
+      if (
+        typeof type !== 'string' ||
+        typeof requestId !== 'string' ||
+        requestId.trim().length === 0 ||
+        requestId.length > 128
+      ) {
+        send(socket, { type: 'error', message: 'Thiếu hoặc sai kiểu type/requestId.' })
+        return
+      }
+      if (type === 'get_volume' || type === 'set_volume' || type === 'set_mute') {
+        const invalid =
+          type === 'set_volume'
+            ? typeof level !== 'number' || !Number.isInteger(level) || level < 0 || level > 100
+            : type === 'set_mute' && typeof muted !== 'boolean'
+        if (invalid) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error:
+              type === 'set_volume'
+                ? 'level phải là số nguyên từ 0 đến 100.'
+                : 'muted phải là boolean.'
+          })
+          return
+        }
+        if (!volume) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'Dịch vụ âm lượng không khả dụng.'
+          })
+          return
+        }
+        const operation =
+          type === 'get_volume'
+            ? volume.getState()
+            : type === 'set_volume'
+              ? volume.setLevel(level as number)
+              : volume.setMuted(muted as boolean)
+        void operation.then(
+          (state) => {
+            publishVolume(state)
+            if (volumeState) send(socket, { type: 'volume_state', ...volumeState })
+            else
+              send(socket, {
+                type: 'volume_error',
+                error: volumeError ?? 'Không đọc được âm lượng Windows.'
+              })
+            send(socket, { type: 'result', requestId, ok: true })
+          },
+          (error: unknown) => {
+            const detail =
+              error instanceof Error
+                ? error.message.slice(0, 160)
+                : 'Không chỉnh được âm lượng Windows.'
+            send(socket, { type: 'result', requestId, ok: false, error: detail })
+            // Refresh availability without claiming the requested value was applied.
+            void volume.getState().then(publishVolume, () => publishVolumeError(detail))
+          }
+        )
+        return
+      }
+      if (type !== 'open_notepad') {
+        send(socket, { type: 'result', requestId, ok: false, error: 'Lệnh không được hỗ trợ.' })
+        return
+      }
+
+      // No phone-supplied data is ever passed to the process API.
+      void Promise.resolve()
+        .then(() => launchNotepad())
+        .then(
+          () => send(socket, { type: 'result', requestId, ok: true }),
+          (error: unknown) =>
+            send(socket, {
+              type: 'result',
+              requestId,
+              ok: false,
+              error: error instanceof Error ? error.message.slice(0, 160) : 'Không mở được Notepad.'
+            })
+        )
+    })
+  })
+
+  // Detect a broken USB tunnel even when no application message is being sent.
+  const heartbeat = setInterval(() => {
+    for (const socket of server.clients) {
+      if (!alive.delete(socket)) socket.terminate()
+      else if (socket.readyState === WebSocket.OPEN) socket.ping()
+    }
+  }, 5000)
+  heartbeat.unref()
+
+  return {
+    close: () => {
+      if (!closing) {
+        closed = true
+        clearInterval(heartbeat)
+        unsubscribeVolume?.()
+        volume?.watch(false)
+        for (const socket of server.clients) socket.terminate()
+        alive.clear()
+        closing = new Promise<void>((resolve) => server.close(() => resolve()))
+      }
+      return closing
+    }
+  }
+}
