@@ -22,9 +22,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
-import java.time.YearMonth
-import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 
 @RunWith(AndroidJUnit4::class)
 class DashboardDeviceTest {
@@ -57,7 +54,7 @@ class DashboardDeviceTest {
                 rotation == reverseRotation && compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             }
             compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
-            compose.onNodeWithTag("calendar-week-5").assertIsDisplayed()
+            compose.onNodeWithTag("brightness-slider").assertIsDisplayed()
             val content = compose.onNodeWithTag("overview-page").fetchSemanticsNode().boundsInRoot
             val dots = compose.onNodeWithTag("page-indicators").fetchSemanticsNode().boundsInRoot
             assertTrue(content.bottom <= dots.top)
@@ -66,44 +63,40 @@ class DashboardDeviceTest {
         }
     }
 
-    @Test fun landscapeHasExactlyTwoPagesAndFullSixWeekCalendarWithoutWindows() {
+    @Test fun landscapeHasExactlyTwoPagesAndMediaBrightnessWithoutCalendar() {
         compose.waitUntil(5000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
         compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
         compose.onNodeWithContentDescription("Trang 3").assertDoesNotExist()
         compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
-        compose.onNodeWithText("Pin điện thoại").assertIsDisplayed()
+        compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithText("Mở Notepad").assertDoesNotExist()
-        val today = LocalDate.now()
-        val description = "${vietnameseWeekday(today)}, ${today.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Vietnamese))}, hôm nay"
-        compose.onNodeWithContentDescription(description).assertIsSelected()
-        val target = YearMonth.of(2026, 3) // Sunday start + 31 days = six complete grid rows.
-        val delta = ChronoUnit.MONTHS.between(YearMonth.from(today), target).toInt()
-        repeat(kotlin.math.abs(delta)) { clickDescription(if (delta > 0) "Tháng sau" else "Tháng trước") }
-        compose.onNodeWithText("Tháng 3, 2026").assertIsDisplayed()
-        val calendar = compose.onNodeWithTag("month-calendar").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("month-calendar").assertDoesNotExist()
+        compose.onNodeWithText(vietnameseLongDate(LocalDate.now()), useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("media-panel").assertIsDisplayed()
+        compose.onNodeWithTag("brightness-slider").assertIsDisplayed()
         val indicators = compose.onNodeWithTag("page-indicators").fetchSemanticsNode().boundsInRoot
-        val last = compose.onNodeWithTag("calendar-week-5").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(last.height > 0 && last.bottom <= calendar.bottom && calendar.bottom <= indicators.top)
-        val first = compose.onNodeWithTag("calendar-week-0").fetchSemanticsNode().boundsInRoot
-        assertEquals(first.height, last.height, 1f)
+        for (tag in listOf("clock-media-panel", "system-panel", "phone-battery", "overview-usb")) {
+            val bounds = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.bottom <= indicators.top)
+        }
 
         compose.onNodeWithTag("deck-pager").performTouchInput {
-            swipe(Offset(width * 0.85f, height * 0.18f), Offset(width * 0.15f, height * 0.18f), 350)
+            swipe(Offset(width * 0.85f, height * 0.96f), Offset(width * 0.15f, height * 0.96f), 350)
         }
         compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
         compose.onNodeWithTag("deck-pager").performTouchInput {
-            swipe(Offset(width * 0.85f, height * 0.18f), Offset(width * 0.15f, height * 0.18f), 350)
+            swipe(Offset(width * 0.85f, height * 0.96f), Offset(width * 0.15f, height * 0.96f), 350)
         }
         compose.onNodeWithContentDescription("Trang 2").assertIsSelected() // No third page.
         compose.onNodeWithTag("deck-pager").performTouchInput {
-            swipe(Offset(width * 0.15f, height * 0.18f), Offset(width * 0.85f, height * 0.18f), 350)
+            swipe(Offset(width * 0.15f, height * 0.96f), Offset(width * 0.85f, height * 0.96f), 350)
         }
         compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
-        compose.onNodeWithText("Tháng 3, 2026").assertIsDisplayed()
+        compose.onNodeWithTag("media-panel").assertIsDisplayed()
         clickDescription("Trang 2")
         clickDescription("Trang 1")
         compose.activityRule.scenario.recreate()
-        compose.onNodeWithText("Tháng 3, 2026").assertIsDisplayed()
+        compose.onNodeWithTag("media-panel").assertIsDisplayed()
     }
 }

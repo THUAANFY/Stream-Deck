@@ -77,7 +77,10 @@ class UsbDashboardLiveTest {
         for (count in listOf(2, 8, 9, 18, 24, 25, 0)) {
             compose.waitUntil(15000) { client.state.buttons.size == count }
             compose.onAllNodes(buttons).assertCountEquals(minOf(count, 24))
-            if (count == 0) compose.onNodeWithText("Thêm nút trong USB Deck trên Windows").assertIsDisplayed()
+            if (count == 0) {
+                compose.onNodeWithTag("quick-placeholder:0").assertIsDisplayed()
+                compose.onNodeWithTag("quick-placeholder:23").assertIsDisplayed()
+            }
             else compose.onNodeWithTag("quick-button:${client.state.buttons[minOf(count, 24) - 1].id}").assertIsDisplayed()
             if (count > 24) {
                 compose.onNodeWithTag("quick-button:${client.state.buttons[24].id}").assertDoesNotExist()

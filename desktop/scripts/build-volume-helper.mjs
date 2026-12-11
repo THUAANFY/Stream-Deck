@@ -19,6 +19,18 @@ const compiler = ['Framework64', 'Framework']
   )
   .find(existsSync)
 if (!compiler) throw new Error('Thiếu trình biên dịch .NET Framework 4.x csc.exe trên Windows.')
+const runtime = resolve(compiler, '..')
+const metadata = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WinMetadata')
+const references = [
+  'System.Web.Extensions.dll',
+  'System.Management.dll',
+  join(runtime, 'System.Runtime.dll'),
+  join(runtime, 'System.Runtime.InteropServices.WindowsRuntime.dll'),
+  join(metadata, 'Windows.Foundation.winmd'),
+  join(metadata, 'Windows.Media.winmd')
+]
+for (const file of references.filter((file) => file.includes('\\')))
+  if (!existsSync(file)) throw new Error('Thiếu thành phần Windows/.NET: ' + file)
 if (
   existsSync(output) &&
   statSync(output).mtimeMs >=
@@ -39,7 +51,7 @@ const result = spawnSync(
     '/optimize+',
     '/platform:anycpu',
     '/codepage:65001',
-    '/reference:System.Web.Extensions.dll',
+    ...references.map((file) => '/reference:' + file),
     '/out:' + output,
     ...sources
   ],

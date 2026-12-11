@@ -4,6 +4,7 @@ import { MAX_LAYOUT_BYTES } from '../shared/buttons.ts'
 import type { UsbStatus } from '../shared/usb'
 import type { VolumeController, VolumeState } from './volume-service'
 import type { ActionController } from './action-runner'
+import type { BrightnessState, MediaState, SystemController } from './system-service'
 
 const HOST = '127.0.0.1'
 const PORT = 8765
@@ -30,7 +31,8 @@ export function startUsbServer(
   onStatus: (status: UsbStatus) => void,
   launchNotepad: () => Promise<void> = openNotepad,
   volume?: VolumeController,
-  actions?: ActionController
+  actions?: ActionController,
+  system?: SystemController
 ): { close: () => Promise<void> } {
   const server = new WebSocketServer({
     host: HOST,
@@ -45,6 +47,8 @@ export function startUsbServer(
   let volumeState: VolumeState | undefined
   let lastVolumeRevision = 0
   let volumeError: string | undefined
+  let brightnessState: BrightnessState | undefined
+  let mediaState: MediaState | undefined
 
   const publishClients = (): void => {
     if (!closed && !failed) {
@@ -87,6 +91,31 @@ export function startUsbServer(
     if (changed) for (const socket of server.clients) send(socket, { type: 'volume_error', error })
   }
   const unsubscribeVolume = volume?.subscribe(publishVolume, publishVolumeError)
+  const publishBrightness = (state: BrightnessState): void => {
+    if (closed || (brightnessState && state.revision <= brightnessState.revision)) return
+    const changed =
+      JSON.stringify({ ...brightnessState, revision: 0 }) !==
+      JSON.stringify({ ...state, revision: 0 })
+    brightnessState = state
+    if (changed)
+      for (const socket of server.clients) send(socket, { type: 'brightness_state', ...state })
+  }
+  const publishMedia = (state: MediaState): void => {
+    if (closed || (mediaState && state.revision <= mediaState.revision)) return
+    const changed =
+      JSON.stringify({ ...mediaState, revision: 0 }) !== JSON.stringify({ ...state, revision: 0 })
+    mediaState = state
+    if (changed)
+      for (const socket of server.clients) send(socket, { type: 'media_state', ...state })
+  }
+  const systemError = (error: string): void => {
+    if (closed) return
+    for (const socket of server.clients) {
+      send(socket, { type: 'brightness_error', error })
+      send(socket, { type: 'media_error', error })
+    }
+  }
+  const unsubscribeSystem = system?.subscribe(publishBrightness, publishMedia, systemError)
   const unsubscribeActions = actions?.subscribe(() => {
     if (!closed)
       for (const socket of server.clients)
@@ -105,6 +134,7 @@ export function startUsbServer(
     })
     for (const socket of server.clients) socket.terminate()
     volume?.watch(false)
+    system?.watch(false)
   })
 
   server.on('connection', (socket) => {
@@ -114,12 +144,43 @@ export function startUsbServer(
     socket.on('close', () => {
       alive.delete(socket)
       publishClients()
-      if (![...server.clients].some((client) => client.readyState === WebSocket.OPEN))
+      if (![...server.clients].some((client) => client.readyState === WebSocket.OPEN)) {
         volume?.watch(false)
+        system?.watch(false)
+      }
     })
     publishClients()
     send(socket, { type: 'hello' })
     if (actions) send(socket, { type: 'button_layout', buttons: actions.layout() })
+    if (system) {
+      system.watch(true)
+      void system.getBrightness().then(
+        (state) => {
+          publishBrightness(state)
+          send(socket, { type: 'brightness_state', ...(brightnessState ?? state) })
+        },
+        (error: unknown) =>
+          send(socket, {
+            type: 'brightness_error',
+            error:
+              error instanceof Error
+                ? error.message.slice(0, 160)
+                : 'Không đọc được độ sáng Windows.'
+          })
+      )
+      void system.getMedia().then(
+        (state) => {
+          publishMedia(state)
+          send(socket, { type: 'media_state', ...(mediaState ?? state) })
+        },
+        (error: unknown) =>
+          send(socket, {
+            type: 'media_error',
+            error:
+              error instanceof Error ? error.message.slice(0, 160) : 'Không đọc được media Windows.'
+          })
+      )
+    }
     if (volume) {
       volume.watch(true)
       void volume.getState().then(
@@ -195,6 +256,51 @@ export function startUsbServer(
                     : 'Không thực hiện được hành động.'
               })
           )
+        return
+      }
+      if (type === 'get_brightness' || type === 'set_brightness') {
+        if (
+          type === 'set_brightness' &&
+          (typeof level !== 'number' || !Number.isInteger(level) || level < 0 || level > 100)
+        ) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'level phải là số nguyên từ 0 đến 100.'
+          })
+          return
+        }
+        if (!system) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'Dịch vụ độ sáng không khả dụng.'
+          })
+          return
+        }
+        const operation =
+          type === 'get_brightness' ? system.getBrightness() : system.setBrightness(level as number)
+        void operation.then(
+          (state) => {
+            publishBrightness(state)
+            send(socket, { type: 'brightness_state', ...(brightnessState ?? state) })
+            send(socket, { type: 'result', requestId, ok: true })
+          },
+          (error: unknown) => {
+            const detail =
+              error instanceof Error
+                ? error.message.slice(0, 160)
+                : 'Không chỉnh được độ sáng Windows.'
+            send(socket, { type: 'result', requestId, ok: false, error: detail })
+            void system
+              .getBrightness()
+              .then(publishBrightness, () =>
+                send(socket, { type: 'brightness_error', error: detail })
+              )
+          }
+        )
         return
       }
       if (type === 'get_volume' || type === 'set_volume' || type === 'set_mute') {
@@ -289,7 +395,9 @@ export function startUsbServer(
         clearInterval(heartbeat)
         unsubscribeVolume?.()
         unsubscribeActions?.()
+        unsubscribeSystem?.()
         volume?.watch(false)
+        system?.watch(false)
         for (const socket of server.clients) socket.terminate()
         alive.clear()
         closing = new Promise<void>((resolve) => server.close(() => resolve()))

@@ -29,6 +29,10 @@ enum class UsbConnectionState(val label: String) {
 }
 
 data class ComputerVolume(val level: Int, val muted: Boolean, val revision: Long)
+data class ComputerBrightness(val supported: Boolean, val level: Int?, val monitor: String,
+    val reason: String?, val revision: Long)
+data class ComputerMedia(val hasSession: Boolean, val title: String, val artist: String,
+    val source: String, val playback: String, val revision: Long)
 data class ButtonFeedback(val ok: Boolean, val message: String)
 
 data class UsbUiState(
@@ -42,6 +46,14 @@ data class UsbUiState(
     val draggingVolume: Boolean = false,
     val settlingVolume: Boolean = false,
     val mutePending: Boolean = false,
+    val brightness: ComputerBrightness? = null,
+    val brightnessError: String? = null,
+    val brightnessMessage: String? = null,
+    val draftBrightness: Int? = null,
+    val draggingBrightness: Boolean = false,
+    val settlingBrightness: Boolean = false,
+    val media: ComputerMedia? = null,
+    val mediaError: String? = null,
     val buttons: List<QuickButton> = emptyList(),
     val pendingButtonIds: Set<String> = emptySet(),
     val actionMessage: String? = null,
@@ -55,6 +67,11 @@ data class UsbUiState(
         get() = connection == UsbConnectionState.CONNECTED && volume != null && volumeError == null
     val displayedLevel: Int?
         get() = if (draggingVolume || settlingVolume) draftLevel ?: volume?.level else volume?.level
+    val canControlBrightness: Boolean
+        get() = connection == UsbConnectionState.CONNECTED && brightness?.supported == true &&
+            brightness.level != null && brightnessError == null
+    val displayedBrightness: Int?
+        get() = if (draggingBrightness || settlingBrightness) draftBrightness ?: brightness?.level else brightness?.level
 }
 
 /** UI state and timers run on the main thread; stale socket callbacks are ignored. */
@@ -85,6 +102,16 @@ class UsbDeckClient {
     private var queuedLevel: Int? = null
     private var lastVolumeSendAt = 0L
     private var flushVolumeTask: Runnable? = null
+    private enum class BrightnessPhase { INTERMEDIATE, FINAL, REFRESH }
+    private data class BrightnessRequest(val phase: BrightnessPhase, val gesture: Long, val timer: Runnable)
+    private val brightnessRequests = mutableMapOf<String, BrightnessRequest>()
+    private var brightnessGesture = 0L
+    private var lastBrightnessRevision = -1L
+    private var lastMediaRevision = -1L
+    private var brightnessInFlight: String? = null
+    private var queuedBrightness: Int? = null
+    private var lastBrightnessSendAt = 0L
+    private var flushBrightnessTask: Runnable? = null
     private data class ActionRequest(val buttonId: String, val label: String, val timer: Runnable)
     private val actionRequests = mutableMapOf<String, ActionRequest>()
 
@@ -92,6 +119,8 @@ class UsbDeckClient {
         if (disposed || !state.canConnect) return
         clearTimers()
         lastVolumeRevision = -1L
+        lastBrightnessRevision = -1L
+        lastMediaRevision = -1L
         socket?.cancel()
         socket = null
         val token = ++generation
@@ -304,6 +333,91 @@ class UsbDeckClient {
         lastVolumeSendAt = 0L
     }
 
+    fun changeBrightness(level: Int) {
+        if (disposed || !state.canControlBrightness) return
+        if (!state.draggingBrightness) ++brightnessGesture
+        state = state.copy(draftBrightness = level.coerceIn(0, 100), draggingBrightness = true,
+            settlingBrightness = false, brightnessMessage = null)
+        queuedBrightness = state.draftBrightness
+        scheduleBrightnessFlush()
+    }
+
+    fun finishBrightnessChange() {
+        if (!state.draggingBrightness) return
+        val finalLevel = state.draftBrightness ?: return
+        flushBrightnessTask?.let(handler::removeCallbacks)
+        flushBrightnessTask = null
+        queuedBrightness = null
+        state = state.copy(draggingBrightness = false, settlingBrightness = true)
+        sendBrightnessRequest("set_brightness", finalLevel, BrightnessPhase.FINAL)
+    }
+
+    private fun scheduleBrightnessFlush() {
+        if (queuedBrightness == null || brightnessInFlight != null || !state.draggingBrightness || !state.canControlBrightness) return
+        flushBrightnessTask?.let(handler::removeCallbacks)
+        val delay = (200L - (SystemClock.uptimeMillis() - lastBrightnessSendAt)).coerceAtLeast(0L)
+        if (delay == 0L) flushBrightness()
+        else flushBrightnessTask = Runnable { flushBrightnessTask = null; flushBrightness() }.also { handler.postDelayed(it, delay) }
+    }
+
+    private fun flushBrightness() {
+        if (brightnessInFlight != null || !state.draggingBrightness || !state.canControlBrightness) return
+        val level = queuedBrightness ?: return
+        queuedBrightness = null
+        lastBrightnessSendAt = SystemClock.uptimeMillis()
+        brightnessInFlight = sendBrightnessRequest("set_brightness", level, BrightnessPhase.INTERMEDIATE)
+    }
+
+    private fun sendBrightnessRequest(type: String, level: Int?, phase: BrightnessPhase): String? {
+        if (state.connection != UsbConnectionState.CONNECTED) return null
+        if (brightnessRequests.size >= 16) {
+            state = state.copy(draggingBrightness = false, settlingBrightness = false, brightnessMessage = "Độ sáng đang bận. Hãy thử lại.")
+            return null
+        }
+        val id = UUID.randomUUID().toString()
+        val timer = Runnable { finishBrightnessRequest(id, false, "Quá thời gian chờ độ sáng. Hãy thử lại.") }
+        brightnessRequests[id] = BrightnessRequest(phase, brightnessGesture, timer)
+        val payload = JSONObject().put("type", type).put("requestId", id)
+        if (level != null) payload.put("level", level)
+        if (socket?.send(payload.toString()) != true) {
+            endConnection("Không gửi được lệnh độ sáng. Hãy kết nối USB lại.")
+            return null
+        }
+        handler.postDelayed(timer, 8000)
+        return id
+    }
+
+    private fun finishBrightnessRequest(id: String, ok: Boolean, error: String?) {
+        val request = brightnessRequests.remove(id) ?: return
+        handler.removeCallbacks(request.timer)
+        if (brightnessInFlight == id) brightnessInFlight = null
+        when (request.phase) {
+            BrightnessPhase.INTERMEDIATE -> {
+                if (!ok && request.gesture == brightnessGesture) state = state.copy(brightnessMessage = error)
+                scheduleBrightnessFlush()
+            }
+            BrightnessPhase.FINAL -> if (request.gesture == brightnessGesture && !state.draggingBrightness) {
+                if (ok) sendBrightnessRequest("get_brightness", null, BrightnessPhase.REFRESH)
+                else state = state.copy(settlingBrightness = false, brightnessMessage = error)
+            }
+            BrightnessPhase.REFRESH -> if (request.gesture == brightnessGesture && !state.draggingBrightness) {
+                state = state.copy(settlingBrightness = false, draftBrightness = state.brightness?.level,
+                    brightnessMessage = if (ok) null else error)
+            }
+        }
+    }
+
+    private fun clearBrightnessWork() {
+        ++brightnessGesture
+        flushBrightnessTask?.let(handler::removeCallbacks)
+        flushBrightnessTask = null
+        queuedBrightness = null
+        brightnessInFlight = null
+        brightnessRequests.values.forEach { handler.removeCallbacks(it.timer) }
+        brightnessRequests.clear()
+        lastBrightnessSendAt = 0L
+    }
+
     private fun handleMessage(text: String) {
         if (text.length > MAX_LAYOUT_CHARS) {
             endConnection("Lỗi: phản hồi từ Windows quá dài.")
@@ -317,6 +431,53 @@ class UsbDeckClient {
         }
         when (message.opt("type")) {
             "button_layout" -> if (state.connection == UsbConnectionState.CONNECTED) receiveLayout(message)
+            "brightness_state" -> {
+                val supported = message.opt("supported")
+                val level = message.opt("level")
+                val monitor = message.opt("monitor")
+                val reason = message.opt("reason")
+                val revision = message.opt("revision")
+                if (supported !is Boolean || (if (supported) level !is Int || level !in 0..100 else level != JSONObject.NULL) ||
+                    monitor !is String || monitor.length > 160 || (reason != null && reason !is String) ||
+                    (revision !is Int && revision !is Long)) {
+                    endConnection("Lỗi: trạng thái độ sáng sai định dạng.")
+                    return
+                }
+                val version = (revision as Number).toLong()
+                if (version < 0 || version < lastBrightnessRevision) return
+                lastBrightnessRevision = version
+                if (!supported) clearBrightnessWork()
+                state = state.copy(brightness = ComputerBrightness(supported, level as? Int, monitor, (reason as? String)?.take(160), version),
+                    brightnessError = null,
+                    draggingBrightness = supported && state.draggingBrightness,
+                    settlingBrightness = supported && state.settlingBrightness)
+            }
+            "brightness_error" -> {
+                clearBrightnessWork()
+                state = state.copy(brightnessError = (message.opt("error") as? String)?.take(160) ?: "Không đọc được độ sáng Windows.",
+                    draggingBrightness = false, settlingBrightness = false)
+            }
+            "media_state" -> {
+                val hasSession = message.opt("hasSession")
+                val title = message.opt("title")
+                val artist = message.opt("artist")
+                val source = message.opt("source")
+                val playback = message.opt("playback")
+                val error = message.opt("error")
+                val revision = message.opt("revision")
+                if (hasSession !is Boolean || title !is String || title.length > 512 || artist !is String || artist.length > 256 ||
+                    source !is String || source.length > 160 || playback !in listOf("playing", "paused", "stopped", "unknown") ||
+                    (error != null && error !is String) || (revision !is Int && revision !is Long)) {
+                    endConnection("Lỗi: trạng thái media sai định dạng.")
+                    return
+                }
+                val version = (revision as Number).toLong()
+                if (version < 0 || version < lastMediaRevision) return
+                lastMediaRevision = version
+                state = state.copy(media = ComputerMedia(hasSession, title, artist, source, playback as String, version),
+                    mediaError = (error as? String)?.take(160))
+            }
+            "media_error" -> state = state.copy(mediaError = (message.opt("error") as? String)?.take(160) ?: "Không đọc được media Windows.")
             "volume_state" -> {
                 val level = message.opt("level")
                 val muted = message.opt("muted")
@@ -359,6 +520,10 @@ class UsbDeckClient {
                     finishVolumeRequest(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
                 }
+                if (brightnessRequests.containsKey(requestId)) {
+                    finishBrightnessRequest(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
                 // Ignore late responses and responses intended for a different request.
                 if (requestId != pendingRequestId) return
                 resultTimeout?.let(handler::removeCallbacks)
@@ -378,6 +543,7 @@ class UsbDeckClient {
         actionRequests.values.forEach { handler.removeCallbacks(it.timer) }
         actionRequests.clear()
         clearVolumeWork()
+        clearBrightnessWork()
         helloTimeout?.let(handler::removeCallbacks)
         resultTimeout?.let(handler::removeCallbacks)
         helloTimeout = null
@@ -392,6 +558,7 @@ class UsbDeckClient {
         socket = null
         state = UsbUiState(
             connection = UsbConnectionState.LOST, message = message, volume = state.volume,
+            brightness = state.brightness, media = state.media,
             buttons = state.buttons,
             buttonFeedback = state.buttonFeedback + state.pendingButtonIds.associateWith { ButtonFeedback(false, "Mất kết nối khi chờ kết quả") },
             actionMessage = if (state.pendingButtonIds.isNotEmpty()) "Mất kết nối khi chờ kết quả. Kiểm tra Windows trước khi thử lại." else state.actionMessage

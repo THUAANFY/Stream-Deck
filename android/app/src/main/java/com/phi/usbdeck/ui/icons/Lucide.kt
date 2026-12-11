@@ -13,6 +13,18 @@ import androidx.compose.ui.unit.dp
  * ISC / Feather MIT notices: assets/licenses/lucide.txt.
  */
 object Lucide {
+    val Sun by lazy {
+        vector("sun", "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8", "M12 2v2", "M12 20v2",
+            "m4.93 4.93 1.42 1.42", "m17.65 17.65 1.42 1.42", "M2 12h2", "M20 12h2",
+            "m6.35 17.65-1.42 1.42", "m19.07 4.93-1.42 1.42")
+    }
+    val Music2 by lazy {
+        vector("music-2", "M9 18V5l12-2v13", "M9 9l12-2",
+            "M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6", "M18 13a3 3 0 1 0 0 6a3 3 0 1 0 0-6")
+    }
+    val Plus by lazy {
+        vector("plus", "M5 12h14", "M12 5v14")
+    }
     val Clock by lazy {
         vector("clock",
             "M2 12 a10 10 0 1 0 20 0 a10 10 0 1 0 -20 0",

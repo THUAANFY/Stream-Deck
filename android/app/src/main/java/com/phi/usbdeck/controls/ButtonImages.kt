@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,8 +19,24 @@ import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import com.phi.usbdeck.ui.theme.DeckStyle
 
-internal data class ButtonArtwork(val image: ImageBitmap? = null, val accent: Color = Color(DEFAULT_ICON_ACCENT),
-    val gradient: List<Color> = DeckStyle.ButtonGradient)
+internal data class ButtonArtwork(
+    val image: ImageBitmap?,
+    val accent: Color,
+    val gradient: List<Color>,
+    val face: List<Color>,
+    val pressedFace: List<Color>,
+    val disconnectedFace: List<Color>
+)
+
+private fun createArtwork(image: ImageBitmap?, dominant: Int?): ButtonArtwork {
+    val accent = dominant ?: DeckStyle.Accent.toArgb()
+    fun face(strength: Float) = buttonFaceGradient(accent, DeckStyle.Panel.toArgb(), DeckStyle.Background.toArgb(), strength)
+        .map { Color(it) }
+    return ButtonArtwork(image, Color(accent), iconGradientStops(dominant).map { Color(it) },
+        face(0.14f), face(0.20f), face(0.075f))
+}
+
+private val fallbackArtwork by lazy { createArtwork(null, null) }
 
 /** Process-wide, content-addressed and bounded (~3.5 MiB of decoded pixels).
  * All hash/decode/color work stays off the UI thread, including cache misses on page changes. */
@@ -28,17 +45,16 @@ internal object ButtonArtworkCache {
     private val lock = Mutex()
 
     suspend fun load(data: String?): ButtonArtwork = withContext(Dispatchers.Default) {
-        if (data == null || data.length > MAX_ICON_DATA_CHARS) return@withContext ButtonArtwork()
+        if (data == null || data.length > MAX_ICON_DATA_CHARS) return@withContext fallbackArtwork
         val key = MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         lock.withLock {
             cache.get(key) ?: run {
                 val bitmap = decodeBitmap(data)
-                val result = if (bitmap == null) ButtonArtwork() else {
+                val result = if (bitmap == null) fallbackArtwork else {
                     val pixels = IntArray(bitmap.width * bitmap.height)
                     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                    val accent = extractIconAccent(pixels)
-                    ButtonArtwork(bitmap.asImageBitmap(), Color(accent), iconGradientStops(accent).map { Color(it) })
+                    createArtwork(bitmap.asImageBitmap(), findIconAccent(pixels))
                 }
                 cache.put(key, result)
                 result
@@ -49,7 +65,7 @@ internal object ButtonArtworkCache {
 
 @Composable
 internal fun rememberButtonArtwork(data: String?): ButtonArtwork {
-    val result = remember(data) { mutableStateOf(ButtonArtwork()) }
+    val result = remember(data) { mutableStateOf(fallbackArtwork) }
     LaunchedEffect(data) { result.value = ButtonArtworkCache.load(data) }
     return result.value
 }

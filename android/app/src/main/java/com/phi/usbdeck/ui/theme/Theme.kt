@@ -23,19 +23,19 @@ object DeckFonts {
 
 /** Shared dashboard tokens; no per-page palette or cell geometry. */
 object DeckStyle {
-    val Background = Color(0xFF080B16)
-    val Panel = Color(0xFF101829)
-    val Tile = Color(0xFF0D1526)
-    val Border = Color(0xFF26334E)
-    val Text = Color(0xFFF4F7FF)
-    val SecondaryText = Color(0xFFAAB9D3)
-    val Accent = Color(0xFF51E9FF)
-    val Blue = Color(0xFF4B7BFF)
-    val Purple = Color(0xFFA279FF)
-    val MainGradient = listOf(Accent, Blue, Purple)
-    val ButtonGradient = listOf(Accent, Blue)
-    val Charging = Color(0xFF7DE4AC)
-    val Error = Color(0xFFFF8B90)
+    val Background = Color(0xFF0B0E0C)
+    val Panel = Color(0xFF141915)
+    val Tile = Panel
+    val Border = Color(0xFF2A352D)
+    val Text = Color(0xFFF0F4EF)
+    val SecondaryText = Color(0xFFABB8AC)
+    val AccentDeep = Color(0xFF16B87A)
+    val Accent = Color(0xFF4DE888)
+    val AccentLight = Color(0xFFB3F45B)
+    val MainGradient = listOf(AccentDeep, Accent, AccentLight)
+    val ButtonGradient = MainGradient
+    val Charging = Accent
+    val Error = Text
     val Radius = 16.dp
     val CellRadius = 12.dp
     val BorderWidth = 1.dp
@@ -47,14 +47,15 @@ object DeckStyle {
 private val DarkColorScheme = darkColorScheme(
     primary = DeckStyle.Accent,
     onPrimary = DeckStyle.Background,
-    primaryContainer = Color(0xFF153052),
-    onPrimaryContainer = Color(0xFFBAF0FF),
-    secondary = DeckStyle.Charging,
-    secondaryContainer = Color(0xFF20333A),
-    onSecondaryContainer = Color(0xFFE6F4FA),
+    primaryContainer = Color(0xFF193524),
+    onPrimaryContainer = DeckStyle.Text,
+    secondary = DeckStyle.AccentLight,
+    secondaryContainer = Color(0xFF1D2B20),
+    onSecondaryContainer = DeckStyle.Text,
+    tertiary = DeckStyle.AccentDeep,
     background = DeckStyle.Background,
     surface = DeckStyle.Panel,
-    surfaceVariant = Color(0xFF1C2941),
+    surfaceVariant = DeckStyle.Border,
     outline = DeckStyle.Border,
     error = DeckStyle.Error,
     onBackground = DeckStyle.Text,

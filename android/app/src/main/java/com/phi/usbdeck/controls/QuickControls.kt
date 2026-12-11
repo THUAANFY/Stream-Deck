@@ -13,8 +13,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -47,25 +53,20 @@ fun QuickControls(state: UsbUiState, run: (String) -> Unit, modifier: Modifier =
                 val spacing = with(density) { geometry.gapPx.toDp() }
                 val gridWidth = with(density) { geometry.widthPx.toDp() }
                 val gridHeight = with(density) { geometry.heightPx.toDp() }
-                if (buttons.isEmpty()) {
-                    AdaptiveText("Thêm nút trong USB Deck trên Windows", Modifier.fillMaxSize().testTag("empty-grid"),
-                        18.sp, DeckStyle.SecondaryText, textAlign = TextAlign.Center)
-                } else {
-                    // All 24 slots share one pixel-sized square, independent of the number of buttons.
-                    Column(Modifier.size(gridWidth, gridHeight).align(Alignment.TopCenter).testTag("quick-grid")
-                        .semantics { collectionInfo = CollectionInfo(QUICK_GRID_ROWS, QUICK_GRID_COLUMNS) },
-                        verticalArrangement = Arrangement.spacedBy(spacing)) {
-                        repeat(QUICK_GRID_ROWS) { row ->
-                            Row(Modifier.fillMaxWidth().height(side), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-                                repeat(QUICK_GRID_COLUMNS) { column ->
-                                    val button = buttons.getOrNull(row * QUICK_GRID_COLUMNS + column)
-                                    if (button == null) Spacer(Modifier.size(side))
-                                    else key(button.id) {
-                                        QuickTile(button, row, column, side,
-                                            state.connection == UsbConnectionState.CONNECTED,
-                                            button.id in state.pendingButtonIds, state.buttonFeedback[button.id], run,
-                                            Modifier.size(side))
-                                    }
+                // All 24 slots share one pixel-sized square, even when no buttons are assigned.
+                Column(Modifier.size(gridWidth, gridHeight).align(Alignment.TopCenter).testTag("quick-grid")
+                    .semantics { collectionInfo = CollectionInfo(QUICK_GRID_ROWS, QUICK_GRID_COLUMNS) },
+                    verticalArrangement = Arrangement.spacedBy(spacing)) {
+                    repeat(QUICK_GRID_ROWS) { row ->
+                        Row(Modifier.fillMaxWidth().height(side), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                            repeat(QUICK_GRID_COLUMNS) { column ->
+                                val button = buttons.getOrNull(row * QUICK_GRID_COLUMNS + column)
+                                if (button == null) QuickPlaceholder(row, column, side, Modifier.size(side))
+                                else key(button.id) {
+                                    QuickTile(button, row, column, side,
+                                        state.connection == UsbConnectionState.CONNECTED,
+                                        button.id in state.pendingButtonIds, state.buttonFeedback[button.id], run,
+                                        Modifier.size(side))
                                 }
                             }
                         }
@@ -76,6 +77,29 @@ fun QuickControls(state: UsbUiState, run: (String) -> Unit, modifier: Modifier =
             AdaptiveText(state.actionMessage.orEmpty(), Modifier.fillMaxWidth().height(18.dp).testTag("action-feedback")
                 .semantics { liveRegion = LiveRegionMode.Polite }, 11.sp, DeckStyle.SecondaryText, maxLines = 2)
         }
+    }
+}
+
+@Composable
+private fun QuickPlaceholder(row: Int, column: Int, side: Dp, modifier: Modifier) {
+    val index = row * QUICK_GRID_COLUMNS + column
+    Box(modifier.testTag("quick-placeholder:$index").semantics {
+        collectionItemInfo = CollectionItemInfo(row, 1, column, 1)
+    }.drawWithCache {
+        val width = 1.dp.toPx()
+        val inset = width / 2
+        val radius = (DeckStyle.CellRadius.toPx() - inset).coerceAtLeast(0f)
+        val stroke = Stroke(width, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))
+        onDrawBehind {
+            drawRoundRect(Color(0xFF35483E), topLeft = Offset(inset, inset),
+                size = Size((size.width - width).coerceAtLeast(0f), (size.height - width).coerceAtLeast(0f)),
+                cornerRadius = CornerRadius(radius, radius), style = stroke)
+        }
+    }, contentAlignment = Alignment.Center) {
+        Icon(Lucide.Plus, contentDescription = null,
+            modifier = Modifier.size((side * 0.27f).coerceIn(16.dp, 20.dp).coerceAtMost(side))
+                .testTag("quick-placeholder-icon:$index"),
+            tint = Color(0xFF506557))
     }
 }
 
@@ -91,8 +115,7 @@ private fun QuickTile(button: QuickButton, row: Int, column: Int, side: Dp,
     val brightness by animateFloatAsState(if (active) 1f else if (connected) 0.78f else 0.32f,
         animationSpec = tween(110), label = "key-brightness")
     val failed = feedback?.ok == false
-    val accent = if (failed) DeckStyle.Error else artwork.accent
-    val palette = if (failed) listOf(DeckStyle.Error, DeckStyle.Error, DeckStyle.Purple) else artwork.gradient
+    val palette = artwork.gradient
     val edge = remember(palette, brightness) {
         Brush.linearGradient(
             0f to lerp(palette.first(), Color.White, 0.12f).copy(alpha = brightness),
@@ -100,10 +123,12 @@ private fun QuickTile(button: QuickButton, row: Int, column: Int, side: Dp,
             0.80f to palette.last().copy(alpha = brightness * 0.38f),
             1f to palette.last().copy(alpha = brightness * 0.62f))
     }
-    val sheen = remember(active) {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = if (active) 0.06f else 0.035f),
-            Color.Transparent, Color.Black.copy(alpha = 0.14f)))
+    val faceColors = when {
+        active -> artwork.pressedFace
+        !connected -> artwork.disconnectedFace
+        else -> artwork.face
     }
+    val face = remember(faceColors) { Brush.linearGradient(faceColors) }
     val pad = if (side < 70.dp) 4.dp else 6.dp
     val inside = (side - pad * 2).coerceAtLeast(1.dp)
     val fontScale = LocalDensity.current.fontScale
@@ -116,7 +141,7 @@ private fun QuickTile(button: QuickButton, row: Int, column: Int, side: Dp,
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Surface(onClick = { pulse = true; run(button.id) }, enabled = connected && !pending,
             interactionSource = interactions, shape = RoundedCornerShape(DeckStyle.CellRadius),
-            color = lerp(DeckStyle.Tile, accent, if (active) 0.09f else if (connected) 0.045f else 0.02f),
+            color = DeckStyle.Panel,
             contentColor = DeckStyle.Text, border = BorderStroke(DeckStyle.NeonWidth, edge),
             modifier = modifier.testTag("quick-button:${button.id}").semantics {
                 collectionItemInfo = CollectionItemInfo(row, 1, column, 1)
@@ -127,7 +152,7 @@ private fun QuickTile(button: QuickButton, row: Int, column: Int, side: Dp,
                     else -> "Sẵn sàng"
                 }
             }) {
-            Box(Modifier.fillMaxSize().background(sheen), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(face), contentAlignment = Alignment.Center) {
               Column(Modifier.fillMaxWidth().padding(horizontal = pad).padding(bottom = nameDrop),
                   horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(iconSize).testTag("quick-icon:${button.id}"), contentAlignment = Alignment.Center) {
@@ -138,7 +163,7 @@ private fun QuickTile(button: QuickButton, row: Int, column: Int, side: Dp,
                         "shortcut" -> Lucide.Keyboard
                         "application" -> Lucide.AppWindow
                         else -> Lucide.LayoutGrid
-                    }, null, Modifier.fillMaxSize(), tint = DeckStyle.Accent)
+                    }, null, Modifier.fillMaxSize(), tint = artwork.accent)
                     val badgeSize = minOf(10.dp, iconSize * 0.30f)
                     if (pending) CircularProgressIndicator(Modifier.size(badgeSize).align(Alignment.TopEnd),
                         color = artwork.accent, strokeWidth = 1.dp)

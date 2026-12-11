@@ -59,4 +59,10 @@ class DashboardModelsTest {
         assertEquals("Thứ Hai", vietnameseWeekday(LocalDate.of(2026, 12, 7)))
         assertEquals("Chủ Nhật", vietnameseWeekday(LocalDate.of(2026, 12, 13)))
     }
+
+    @Test fun overviewDateKeepsVietnameseWeekdayAcrossDayAndYearChanges() {
+        assertEquals("Thứ Sáu, 11 tháng 12 năm 2026", vietnameseLongDate(LocalDate.of(2026, 12, 11)))
+        assertEquals("Thứ Sáu, 1 tháng 1 năm 2027", vietnameseLongDate(LocalDate.of(2026, 12, 31).plusDays(1)))
+        assertEquals("Thứ Bảy, 12 tháng 12 năm 2026", vietnameseLongDate(LocalDate.of(2026, 12, 11).plusDays(1)))
+    }
 }

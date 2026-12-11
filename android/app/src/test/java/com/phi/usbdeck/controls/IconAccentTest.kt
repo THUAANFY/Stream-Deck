@@ -1,8 +1,11 @@
 package com.phi.usbdeck.controls
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.pow
 
 class IconAccentTest {
     @Test fun redLogoGradientKeepsItsIdentityAndHasABrighterStartAndVioletRedEnd() {
@@ -16,9 +19,50 @@ class IconAccentTest {
         assertTrue(stops.all { it ushr 24 == 255 })
     }
 
-    @Test fun neutralImageUsesTheCyanToBlueFallbackGradient() {
-        val accent = extractIconAccent(IntArray(100) { 0xFF808080.toInt() })
-        assertEquals(listOf(0xFF51E9FF.toInt(), 0xFF4B7BFF.toInt()), iconGradientStops(accent))
+    @Test fun neutralImageUsesTheThemeGreenFallbackGradient() {
+        val accent = findIconAccent(IntArray(100) { 0xFF808080.toInt() })
+        assertNull(accent)
+        assertEquals(listOf(0xFF16B87A.toInt(), 0xFF4DE888.toInt(), 0xFFB3F45B.toInt()), iconGradientStops(accent))
+    }
+
+    @Test fun actualGreenLogoIsNotMistakenForMissingColor() {
+        val stops = iconGradientStops(DEFAULT_ICON_ACCENT)
+        assertEquals(DEFAULT_ICON_ACCENT, stops[1])
+        assertNotEquals(iconGradientStops(null), stops)
+        assertTrue(stops.all { green(it) > red(it) && green(it) > blue(it) })
+    }
+
+    @Test fun blueGradientStaysBlueIncludingItsDeepCorner() {
+        val accent = findIconAccent(IntArray(100) { 0xFF0078FF.toInt() })!!
+        assertTrue(iconGradientStops(accent).all { blue(it) > green(it) && blue(it) > red(it) })
+    }
+
+    @Test fun faceKeepsLogoHueAndDimsWithoutLosingItWhenDisconnected() {
+        for (accent in listOf(0xFFFF1919.toInt(), 0xFF1978FF.toInt())) {
+            val normal = buttonFaceGradient(accent, panel, background, 0.14f)
+            val pressed = buttonFaceGradient(accent, panel, background, 0.20f)
+            val disconnected = buttonFaceGradient(accent, panel, background, 0.075f)
+            fun chroma(color: Int) = if (red(accent) > blue(accent)) red(color) - blue(color) else blue(color) - red(color)
+            for (index in normal.indices) {
+                assertTrue(chroma(disconnected[index]) > 0)
+                assertTrue(chroma(pressed[index]) > chroma(normal[index]))
+                assertTrue(chroma(normal[index]) > chroma(disconnected[index]))
+                assertTrue(luminance(pressed[index]) > luminance(normal[index]))
+                assertTrue(luminance(normal[index]) > luminance(disconnected[index]))
+            }
+            assertTrue(chroma(normal.first()) > chroma(normal.last()))
+        }
+    }
+
+    @Test fun lightLabelsHaveReadableContrastOnAllFaceStatesAndHues() {
+        val accents = listOf(0xFFFF1919.toInt(), 0xFF1978FF.toInt(), 0xFFFFFF19.toInt(),
+            0xFF19FFFF.toInt(), 0xFFFF19FF.toInt(), DEFAULT_ICON_ACCENT)
+        for (accent in accents) for (strength in listOf(0.075f, 0.14f, 0.20f)) {
+            for (face in buttonFaceGradient(accent, panel, background, strength)) {
+                val contrast = (luminance(0xFFF0F4EF.toInt()) + 0.05) / (luminance(face) + 0.05)
+                assertTrue("Label contrast: $contrast", contrast >= 4.5)
+            }
+        }
     }
 
     @Test fun transparentPixelsAndNeutralBackgroundDoNotOverrideRedLogo() {
@@ -66,4 +110,13 @@ class IconAccentTest {
     private fun red(color: Int) = color shr 16 and 255
     private fun green(color: Int) = color shr 8 and 255
     private fun blue(color: Int) = color and 255
+    private val panel = 0xFF141915.toInt()
+    private val background = 0xFF0B0E0C.toInt()
+    private fun luminance(color: Int): Double {
+        fun linear(channel: Int): Double {
+            val value = channel / 255.0
+            return if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * linear(red(color)) + 0.7152 * linear(green(color)) + 0.0722 * linear(blue(color))
+    }
 }

@@ -3,7 +3,6 @@ package com.phi.usbdeck.dashboard
 import android.os.BatteryManager
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -31,10 +30,12 @@ fun batteryFromValues(level: Int, scale: Int, status: Int, plugged: Int): PhoneB
 
 val Vietnamese: Locale = Locale.forLanguageTag("vi-VN")
 
-fun vietnameseWeekday(date: LocalDate): String {
-    val name = date.dayOfWeek.getDisplayName(TextStyle.FULL, Vietnamese)
-    return name.take(1).uppercase(Vietnamese) + name.drop(1)
-}
+// Android ICU and desktop JDK capitalize these differently; keep one spelling on all devices.
+private val WeekdayNames = listOf("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
+fun vietnameseWeekday(date: LocalDate): String = WeekdayNames[date.dayOfWeek.value - 1]
+
+fun vietnameseLongDate(date: LocalDate): String =
+    "${vietnameseWeekday(date)}, ${date.dayOfMonth} tháng ${date.monthValue} năm ${date.year}"
 
 data class CalendarView(val month: YearMonth, val userSelected: Boolean = false) {
     fun moveMonths(amount: Long) = CalendarView(month.plusMonths(amount), userSelected = true)

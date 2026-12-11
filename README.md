@@ -1,6 +1,6 @@
-# USB Deck — bước 5
+# USB Deck — bảng điều khiển USB
 
-Hai app chạy cục bộ qua cáp USB, dùng ADB reverse + WebSocket tại `127.0.0.1:8765`. Tạo nút mở liên kết hoặc phần mềm trên Windows, chọn ảnh icon riêng rồi bấm trên Android. Giữ các nút cũ, Notepad, âm lượng Windows, pin điện thoại, đồng hồ và lịch tháng. Công cụ và thư viện đều miễn phí.
+Hai app chạy cục bộ qua cáp USB, dùng ADB reverse + WebSocket tại `127.0.0.1:8765`. Tạo nút mở liên kết hoặc phần mềm trên Windows, chọn ảnh icon riêng rồi bấm trên Android. Tổng quan gồm đồng hồ, media Windows, âm lượng, độ sáng màn hình chính và pin điện thoại. Trang Điều khiển nhanh giữ lưới 24 vị trí, gồm nút đã gán và ô giữ chỗ. Lịch tháng đã được bỏ khỏi giao diện. Công cụ và thư viện đều miễn phí.
 
 ## Cấu trúc
 
@@ -13,7 +13,8 @@ desktop/src/main/windows-actions.ts    Kiểm tra và mở shortcut Windows
 desktop/src/main/usb-server.ts         WebSocket, bố cục, Notepad và âm lượng
 desktop/src/preload/                   API IPC cụ thể cho React
 desktop/src/renderer/src/components/   Danh sách và form chỉnh nút
-desktop/native/volume-helper/          Helper C# Core Audio/SendInput của các bước trước
+desktop/src/main/system-service.ts    Kênh helper màn hình/media, độc lập với âm lượng
+desktop/native/volume-helper/          C# Core Audio, SendInput, WMI/DDC/CI và GSMTC
 android/                              Kotlin + Compose + Material 3 + OkHttp
 android/app/src/main/java/com/phi/usbdeck/controls/  Lưới nút và ảnh icon
 ```
@@ -67,7 +68,7 @@ APK: `android/app/build/outputs/apk/debug/app-debug.apk`. Giữ Kotlin/Compose C
    adb -d shell am start -W -n com.phi.usbdeck/.MainActivity
    ```
 
-5. Bấm **Kết nối USB**, chờ trạng thái kết nối và âm lượng được đồng bộ. Cuộn đến **Điều khiển nhanh** rồi bấm nút đã tạo trên Windows.
+5. Bấm **Kết nối USB**, chờ trạng thái kết nối và âm lượng được đồng bộ. Vuốt sang trang **Điều khiển nhanh** rồi bấm nút đã tạo trên Windows.
 6. Khi rút cáp, bố cục được giữ nhưng các nút bị khóa. Cắm lại, kiểm tra/tạo lại mapping rồi kết nối thủ công. Chuyển app Android sang nền cũng đóng kết nối. Các widget điện thoại vẫn chạy độc lập.
 
 ## Tạo và sửa nút
@@ -112,7 +113,7 @@ Các lệnh Notepad và âm lượng giữ giao thức cũ (`open_notepad`, `get
 - **APK khác chữ ký**: build bằng cùng khóa debug của tài khoản Windows đã dùng để cài. APK bàn giao lần này dùng khóa có sẵn của ADMIN.
 - **Helper/Core Audio lỗi**: chọn đầu ra Windows khả dụng; nếu helper dừng, đóng app, chạy `npm.cmd run build:helper` rồi mở lại.
 
-## Đã xác minh trong lần cập nhật này
+## Kiểm tra các bước trước
 
 - TypeScript, build desktop/helper, ESLint và Android `assembleDebug` thành công. 26 test desktop, 9 unit test Android và 3 test giao diện trên Samsung SM-N9500/API 28 đạt.
 - Samsung thật: YouTube có ảnh riêng mở đúng website bằng trình duyệt mặc định; File Explorer mở được; VS Code chạy được qua cả `.exe` và `.lnk` đã chọn trên máy.
@@ -121,4 +122,38 @@ Các lệnh Notepad và âm lượng giữ giao thức cũ (`open_notepad`, `get
 - Các widget địa phương và lưới chữ lớn được kiểm tra trên Samsung. Đóng/mở lại desktop và kết nối lại USB nhận đúng bố cục.
 - Nút Notepad cũ, thanh âm lượng và mute vẫn điều khiển Windows được; đã trả âm lượng về mức đo trước lượt thử. Đã xóa các nút kiểm thử qua UI và đối chiếu cấu hình còn lại với bản gốc: ID, tên, thứ tự và hành động cũ giữ nguyên.
 
-Dừng ở gán nút mở liên kết/phần mềm. Độ sáng, pin laptop, lịch hẹn và đóng gói dùng hằng ngày để bước sau.
+Pin laptop, lịch hẹn và đóng gói dùng hằng ngày để bước sau.
+
+
+## Tổng quan: độ sáng và media Windows
+
+Trang 1 dùng hai vùng: đồng hồ/ngày và media bên trái; âm lượng/độ sáng bên phải. Hàng dưới giữ pin điện thoại, USB và nút kết nối lại. Hai thanh trượt khóa thao tác vuốt trang khi kéo. Trang 2 vẫn là lưới 8 × 3, không cuộn; ô trống chỉ có viền nét đứt và dấu cộng, không gửi lệnh.
+
+Độ sáng áp dụng cho **màn hình chính hiện tại**, không phải lớp phủ màu. Helper kiểm tra màn hình bằng WMI cho panel tích hợp, hoặc DDC/CI (High-Level Monitor API/VCP 0x10) cho màn hình rời. Đọc được mức thật mới bật thanh trượt; màn hình không hỗ trợ hiện thông báo và bị khóa. Với màn hình rời, bật DDC/CI trong menu màn hình nếu thiết bị có hỗ trợ. Một số panel chỉ nhận mức theo nấc nên số đo lại có thể khác mức kéo.
+
+Khi kéo, Android cập nhật ngay và gộp lệnh tối đa khoảng 5 lần/giây; thả tay gửi mức cuối rồi đọc lại. Windows chỉ theo dõi độ sáng mỗi 2 giây khi có client USB. Thao tác WMI/DDC/CI và metadata chạy ở tiến trình helper riêng (`--system`) để không chặn Core Audio hoặc phím tắt. Đóng Electron sẽ đóng cả hai tiến trình helper.
+
+Media chỉ đọc phiên hiện tại từ **Windows Global System Media Transport Controls**: tiêu đề, nghệ sĩ/kênh nếu được cung cấp, nguồn và trạng thái phát/tạm dừng. Cập nhật theo sự kiện đổi metadata, playback và phiên; kết nối lại đọc trạng thái mới. Chrome/Edge được hiển thị bằng tên trình duyệt nếu Windows chỉ cung cấp nguồn trình duyệt. Không có phiên thì hiện “Chưa có nội dung đang phát”. Không đăng nhập dịch vụ, tải ảnh bìa hay thêm nút điều khiển phát nhạc.
+
+Build helper dùng .NET Framework 4.x và WinMetadata có sẵn trong Windows; không cần cài Windows SDK hoặc .NET SDK. GSMTC cần Windows 10 1809 trở lên. Lệnh build desktop/helper và Android ở trên giữ nguyên.
+
+```json
+{"type":"set_brightness","requestId":"...","level":75}
+{"type":"get_brightness","requestId":"..."}
+{"type":"brightness_state","supported":true,"level":75,"monitor":"Màn hình chính","revision":1}
+{"type":"brightness_state","supported":false,"level":null,"monitor":"Màn hình chính","reason":"Màn hình này không hỗ trợ chỉnh độ sáng","revision":2}
+{"type":"media_state","hasSession":true,"title":"Tên nội dung","artist":"Tên kênh","source":"Google Chrome","playback":"playing","revision":1}
+```
+
+`level` chỉ nhận số nguyên 0–100. Kết quả lệnh giữ `result`/`requestId` như trước. `brightness_error`/`media_error` báo lỗi riêng, không làm mất điều khiển âm lượng hoặc nút đã gán. Android dùng revision để bỏ trạng thái cũ; nhận trạng thái không tạo lệnh ngược. Mất USB hủy chờ, khóa điều khiển và giữ bố cục nút; cắm lại và bấm kết nối để lấy snapshot mới.
+
+API tham khảo: [WMI brightness](https://learn.microsoft.com/en-us/windows/win32/wmicoreprov/wmimonitorbrightness), [DDC/CI brightness](https://learn.microsoft.com/en-us/windows/win32/api/highlevelmonitorconfigurationapi/nf-highlevelmonitorconfigurationapi-getmonitorbrightness), [GSMTC session manager](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmanager).
+
+
+## Kiểm tra lần cập nhật Tổng quan
+
+- Helper, typecheck/build desktop và ESLint đạt; 31 test desktop đạt. Android `assembleDebug`, 26 unit test và 11 kiểm thử giao diện/giao thức trên Samsung SM-N9500/API 28 đạt.
+- Thử thật qua WebSocket và Samsung: độ sáng WMI 100% → 95% rồi khôi phục 100%; âm lượng/mute, nút website/phần mềm và kết nối lại nhận snapshot mới hoạt động. Không sửa cấu hình nút đang lưu.
+- GSMTC đã đọc được tiêu đề/kênh từ Chrome; sự kiện tạm dừng/phát lại được xác minh ở helper Windows và đã khôi phục playback. Kiểm thử sự kiện media trực tiếp trên Samsung bị bỏ qua vì lúc chạy không có phiên đang phát.
+- Màn hình không hỗ trợ, chưa có media, chuyển phiên, metadata dài, revision cũ và dữ liệu sai được kiểm tra bằng dữ liệu kiểm thử. Chữ thứ/ngày được thống nhất để Android và JDK không khác cách viết hoa.
+- Còn cần thử màn hình rời DDC/CI thật, đổi bài/video và trạng thái media trên điện thoại khi nội dung đang phát, cùng rút/cắm cáp thật. Sau khi ADB nối lại, tạo lại reverse rồi bấm Kết nối USB.

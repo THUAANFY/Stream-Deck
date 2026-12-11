@@ -15,10 +15,12 @@ namespace UsbDeck.VolumeHelper
         private static void Write(object value) { Console.WriteLine(Json.Serialize(value)); }
 
         [MTAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
+            // Monitor drivers and WinRT metadata run in a separate instance, never on the audio pipe.
+            if (args.Length == 1 && args[0] == "--system") { SystemFeatures.Run(); return; }
             var input = new BlockingCollection<string>(128);
             var reader = new Thread(() => {
                 try { string line; while ((line = Console.ReadLine()) != null) input.Add(line); }

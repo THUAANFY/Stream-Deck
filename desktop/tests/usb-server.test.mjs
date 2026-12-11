@@ -14,9 +14,9 @@ async function waitFor(predicate, timeout = 2000) {
   }
 }
 
-async function start(t, launch = async () => {}, volume, actions) {
+async function start(t, launch = async () => {}, volume, actions, system) {
   const statuses = []
-  const server = startUsbServer((status) => statuses.push(status), launch, volume, actions)
+  const server = startUsbServer((status) => statuses.push(status), launch, volume, actions, system)
   t.after(() => server.close())
   await waitFor(() => statuses.length > 0)
   assert.equal(statuses.at(-1).state, 'waiting')
@@ -405,4 +405,102 @@ test('late command snapshots cannot overwrite a newer measured volume state', as
   )
   assert.ok(states.includes(70))
   assert.ok(!states.includes(30))
+})
+
+test('brightness validates writes and reads hardware values; media and unsupported state refresh on reconnect', async (t) => {
+  const watchers = []
+  const writes = []
+  let brightnessListener, mediaListener
+  let brightness = { supported: true, level: 60, monitor: 'Primary', revision: 0 }
+  let media = {
+    hasSession: false,
+    title: '',
+    artist: '',
+    source: '',
+    playback: 'unknown',
+    revision: 0
+  }
+  const system = {
+    async getBrightness() {
+      brightness = { ...brightness, revision: brightness.revision + 1 }
+      brightnessListener(brightness)
+      return brightness
+    },
+    async setBrightness(level) {
+      writes.push(level)
+      if (!brightness.supported) throw new Error('Màn hình này không hỗ trợ chỉnh độ sáng')
+      brightness = { ...brightness, level: Math.round(level / 5) * 5 }
+      return this.getBrightness()
+    },
+    async getMedia() {
+      media = { ...media, revision: media.revision + 1 }
+      mediaListener(media)
+      return media
+    },
+    watch(enabled) {
+      watchers.push(enabled)
+    },
+    subscribe(onBrightness, onMedia) {
+      brightnessListener = onBrightness
+      mediaListener = onMedia
+      return () => {}
+    }
+  }
+  await start(t, undefined, undefined, undefined, system)
+  const { socket, receive } = await connect(t)
+  const until = async (predicate) => {
+    for (;;) {
+      const next = await receive()
+      if (predicate(next)) return next
+    }
+  }
+  assert.equal((await until((message) => message.type === 'brightness_state')).level, 60)
+  assert.equal((await until((message) => message.type === 'media_state')).hasSession, false)
+  for (const level of [-1, 101, 12.5, '40', null, true]) {
+    socket.send(JSON.stringify({ type: 'set_brightness', requestId: 'bad', level }))
+    assert.equal((await until((message) => message.requestId === 'bad')).ok, false)
+  }
+  assert.deepEqual(writes, [])
+  socket.send(JSON.stringify({ type: 'set_brightness', requestId: 'write', level: 47 }))
+  assert.equal((await until((message) => message.type === 'brightness_state')).level, 45)
+  assert.equal((await until((message) => message.requestId === 'write')).ok, true)
+  media = {
+    ...media,
+    hasSession: true,
+    title: 'Video thử',
+    artist: 'Kênh thử',
+    source: 'Google Chrome',
+    playback: 'playing',
+    revision: media.revision + 1
+  }
+  mediaListener(media)
+  assert.equal((await until((message) => message.type === 'media_state')).title, 'Video thử')
+  media = { ...media, playback: 'paused', revision: media.revision + 1 }
+  mediaListener(media)
+  assert.equal((await until((message) => message.type === 'media_state')).playback, 'paused')
+  brightness = {
+    ...brightness,
+    supported: false,
+    level: null,
+    reason: 'Màn hình này không hỗ trợ chỉnh độ sáng',
+    revision: brightness.revision + 1
+  }
+  brightnessListener(brightness)
+  assert.equal((await until((message) => message.type === 'brightness_state')).supported, false)
+  socket.send(JSON.stringify({ type: 'set_brightness', requestId: 'unsupported', level: 50 }))
+  assert.equal((await until((message) => message.requestId === 'unsupported')).ok, false)
+  socket.send('{')
+  assert.equal((await until((message) => message.type === 'error')).type, 'error')
+  socket.close()
+  await once(socket, 'close')
+  await waitFor(() => watchers.at(-1) === false)
+  const next = await connect(t)
+  const latest = []
+  while (
+    !latest.some((message) => message.type === 'brightness_state') ||
+    !latest.some((message) => message.type === 'media_state')
+  )
+    latest.push(await next.receive())
+  assert.equal(latest.find((message) => message.type === 'brightness_state').supported, false)
+  assert.equal(latest.find((message) => message.type === 'media_state').playback, 'paused')
 })

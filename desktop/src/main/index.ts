@@ -5,6 +5,7 @@ import icon from '../../resources/icon.png?asset'
 import { startUsbServer } from './usb-server'
 import type { UsbStatus } from '../shared/usb'
 import { VolumeService, volumeHelperPath } from './volume-service'
+import { SystemService } from './system-service'
 import { pathToFileURL } from 'node:url'
 import { ButtonStore } from './button-store'
 import { createActionController } from './action-runner'
@@ -17,6 +18,7 @@ let usbStatus: UsbStatus = { state: 'waiting' }
 let usbServer: ReturnType<typeof startUsbServer> | undefined
 let quitting = false
 let volumeService: VolumeService | undefined
+let systemService: SystemService | undefined
 let buttonStore: ButtonStore | undefined
 const primaryInstance = app.requestSingleInstanceLock()
 if (!primaryInstance) app.quit()
@@ -83,6 +85,9 @@ if (primaryInstance)
     volumeService = new VolumeService(
       volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
     )
+    systemService = new SystemService(
+      volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
+    )
     const icons = new IconStore(join(app.getPath('userData'), 'button-icons'), createThumbnail)
     buttonStore = new ButtonStore(join(app.getPath('userData'), 'buttons.json'), icons)
     await buttonStore.load()
@@ -109,7 +114,8 @@ if (primaryInstance)
       },
       undefined,
       volumeService,
-      actions
+      actions,
+      systemService
     )
 
     createWindow()
@@ -138,6 +144,7 @@ app.on('before-quit', (event) => {
       .close()
       .then(() => buttonStore?.flush())
       .then(() => volumeService?.close())
+      .then(() => systemService?.close())
       .finally(() => app.quit())
   }
 })

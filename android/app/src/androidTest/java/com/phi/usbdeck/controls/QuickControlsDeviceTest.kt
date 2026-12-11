@@ -20,6 +20,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.phi.usbdeck.ComputerVolume
+import com.phi.usbdeck.ComputerBrightness
 import com.phi.usbdeck.UsbConnectionState
 import com.phi.usbdeck.UsbUiState
 import com.phi.usbdeck.dashboard.DashboardScreen
@@ -62,6 +64,9 @@ class QuickControlsDeviceTest {
     private val verticalScroll = SemanticsMatcher("vertical scrolling") {
         it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
     }
+    private val placeholders = SemanticsMatcher("empty quick slots") {
+        it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("quick-placeholder:") == true
+    }
 
     @Test fun eightByThreeSquareGridFitsTwoEightNineEighteenAndTwentyFour() {
         val state = mutableStateOf(UsbUiState(connection = UsbConnectionState.CONNECTED))
@@ -81,7 +86,7 @@ class QuickControlsDeviceTest {
         }
         var referenceWidth = 0f
         var referenceHeight = 0f
-        for (count in listOf(0, 1, 2, 8, 9, 18, 24, 25)) {
+        for (count in listOf(0, 1, 2, 8, 9, 18, 23, 24, 0, 2, 23, 25)) {
             compose.runOnIdle {
                 state.value = state.value.copy(buttons = List(count) {
                     QuickButton("id-$it", if (count == 2) (if (it == 0) "YouTube" else "File") else if (it == 0) longName else "Nút $it",
@@ -90,9 +95,35 @@ class QuickControlsDeviceTest {
                 }.reversed())
             }
             compose.onAllNodes(quickButtons).assertCountEquals(minOf(24, count))
+            compose.onAllNodes(placeholders).assertCountEquals(24 - minOf(24, count))
             compose.onAllNodes(verticalScroll).assertCountEquals(0)
-            if (count == 0) compose.onNodeWithText("Thêm nút trong USB Deck trên Windows").assertIsDisplayed()
-            else {
+            val slotGrid = compose.onNodeWithTag("quick-grid").getUnclippedBoundsInRoot()
+            val slotArea = compose.onNodeWithTag("quick-grid-area").getUnclippedBoundsInRoot()
+            assertTrue(slotGrid.top >= slotArea.top && slotGrid.bottom <= slotArea.bottom)
+            val slots = (0 until 24).map { index ->
+                val tag = if (index < count) "quick-button:id-$index" else "quick-placeholder:$index"
+                compose.onNodeWithTag(tag).assertIsDisplayed().getUnclippedBoundsInRoot()
+            }
+            slots.forEachIndexed { index, slot ->
+                assertEquals((slots[0].right - slots[0].left).value, (slot.right - slot.left).value, 0.1f)
+                assertEquals((slot.right - slot.left).value, (slot.bottom - slot.top).value, 0.1f)
+                assertTrue(slot.left >= slotGrid.left && slot.right <= slotGrid.right && slot.bottom <= slotGrid.bottom)
+                assertEquals(slots[index / 8 * 8].top.value, slot.top.value, 0.1f)
+                assertEquals(slots[index % 8].left.value, slot.left.value, 0.1f)
+                if (index >= count) {
+                    val placeholder = compose.onNodeWithTag("quick-placeholder:$index")
+                    assertTrue(placeholder.fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick) == null)
+                    val plus = compose.onNodeWithTag("quick-placeholder-icon:$index", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                    // Center alignment may round half a physical pixel on either axis.
+                    assertEquals(slot.left.value + slot.right.value, plus.left.value + plus.right.value, 1f)
+                    assertEquals(slot.top.value + slot.bottom.value, plus.top.value + plus.bottom.value, 1f)
+                }
+            }
+            if (count < 24) {
+                compose.onNodeWithTag("quick-placeholder:23").performTouchInput { click() }
+                compose.runOnIdle { assertEquals(null, clicked) }
+            }
+            if (count > 0) {
                 val grid = compose.onNodeWithTag("quick-grid").getUnclippedBoundsInRoot()
                 val area = compose.onNodeWithTag("quick-grid-area").getUnclippedBoundsInRoot()
                 assertEquals(area.left.value + area.right.value, grid.left.value + grid.right.value, 1f)
@@ -159,14 +190,18 @@ class QuickControlsDeviceTest {
         compose.onAllNodes(quickButtons).assertCountEquals(24)
     }
 
-    @Test fun volumeDragLocksPagerUntilReleaseThenNormalPageSwipeWorks() {
+    @Test fun volumeAndBrightnessDragsLockPagerUntilReleaseThenPageSwipeWorks() {
         val values = mutableListOf<Int>()
+        val brightnessValues = mutableListOf<Int>()
         var finished = false
+        var brightnessFinished = false
         compose.setContent {
             USBDeckTheme {
                 Box(Modifier.fillMaxSize()) {
-                    DashboardScreen(UsbUiState(connection = UsbConnectionState.CONNECTED, volume = ComputerVolume(50, false, 1)),
-                        {}, { values.add(it) }, { finished = true }, {}, {}, Modifier.size(640.dp, 280.dp))
+                    DashboardScreen(UsbUiState(connection = UsbConnectionState.CONNECTED, volume = ComputerVolume(50, false, 1),
+                        brightness = ComputerBrightness(true, 50, "Màn hình thử", null, 1)),
+                        {}, { values.add(it) }, { finished = true }, {}, {}, Modifier.size(640.dp, 280.dp),
+                        onBrightnessChange = { brightnessValues.add(it) }, onBrightnessChangeFinished = { brightnessFinished = true })
                 }
             }
         }
@@ -179,15 +214,24 @@ class QuickControlsDeviceTest {
         compose.runOnIdle { assertTrue(values.isNotEmpty()) }
         compose.onNodeWithTag("volume-slider").performTouchInput { up() }
         compose.runOnIdle { assertTrue(finished) }
+        compose.onNodeWithTag("brightness-slider").performTouchInput {
+            down(Offset(width * 0.15f, height * 0.5f))
+            moveTo(Offset(width * 0.9f, height * 0.5f), delayMillis = 250)
+        }
+        compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
+        compose.onNodeWithContentDescription("Trang 2").assertIsNotEnabled()
+        compose.runOnIdle { assertTrue(brightnessValues.isNotEmpty()) }
+        compose.onNodeWithTag("brightness-slider").performTouchInput { up() }
+        compose.runOnIdle { assertTrue(brightnessFinished) }
         compose.onNodeWithContentDescription("Trang 2").assertIsEnabled()
         compose.onNodeWithTag("deck-pager").performTouchInput {
-            swipe(Offset(width * 0.9f, height * 0.18f), Offset(width * 0.1f, height * 0.18f), 350)
+            swipe(Offset(width * 0.9f, height * 0.96f), Offset(width * 0.1f, height * 0.96f), 350)
         }
         compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
         compose.onAllNodes(verticalScroll).assertCountEquals(0)
     }
 
-    @Test fun shortLandscapeWithLargeTextKeepsOverviewAndCalendarInsidePage() {
+    @Test fun shortLandscapeWithLargeTextKeepsMediaAndBothControlsInsidePage() {
         val state = mutableStateOf(UsbUiState(connection = UsbConnectionState.CONNECTED, volume = ComputerVolume(50, false, 1)))
         compose.setContent {
             USBDeckTheme {
@@ -200,25 +244,26 @@ class QuickControlsDeviceTest {
             }
         }
         compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
-        compose.onNodeWithText("Pin điện thoại").assertIsDisplayed()
+        compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithTag("volume-slider").assertIsDisplayed()
-        val header = compose.onNodeWithTag("deck-header").getUnclippedBoundsInRoot()
-        val clock = compose.onNodeWithTag("clock-panel").getUnclippedBoundsInRoot()
+        val page = compose.onNodeWithTag("overview-page").getUnclippedBoundsInRoot()
+        val left = compose.onNodeWithTag("clock-media-panel").getUnclippedBoundsInRoot()
         val system = compose.onNodeWithTag("system-panel").getUnclippedBoundsInRoot()
-        val calendar = compose.onNodeWithTag("month-calendar").getUnclippedBoundsInRoot()
-        assertTrue(clock.right < calendar.left && calendar.right < system.left)
-        assertTrue(calendar.right - calendar.left > clock.right - clock.left)
-        assertTrue(calendar.right - calendar.left > system.right - system.left)
-        assertEquals(clock.top.value, calendar.top.value, 0.6f)
-        assertEquals(system.top.value, calendar.top.value, 0.6f)
-        assertEquals(clock.bottom.value, calendar.bottom.value, 0.6f)
-        assertEquals(system.bottom.value, calendar.bottom.value, 0.6f)
-        assertTrue(header.bottom <= calendar.top)
+        val volume = compose.onNodeWithTag("volume-panel").getUnclippedBoundsInRoot()
+        val brightness = compose.onNodeWithTag("brightness-panel").getUnclippedBoundsInRoot()
+        val battery = compose.onNodeWithTag("phone-battery").getUnclippedBoundsInRoot()
+        val usb = compose.onNodeWithTag("overview-usb").getUnclippedBoundsInRoot()
+        assertTrue(left.right < system.left && volume.bottom < brightness.top)
+        assertTrue(battery.top >= left.bottom && usb.top >= system.bottom)
         val dots = compose.onNodeWithTag("page-indicators").getUnclippedBoundsInRoot()
-        val last = compose.onNodeWithTag("calendar-week-5").assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue(last.bottom <= calendar.bottom && calendar.bottom <= dots.top)
+        for (tag in listOf("clock-panel", "media-panel", "volume-panel", "brightness-panel", "phone-battery", "overview-usb")) {
+            val bounds = compose.onNodeWithTag(tag).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$tag: $bounds", bounds.left >= page.left && bounds.right <= page.right && bounds.top >= page.top && bounds.bottom <= dots.top)
+        }
+        compose.onNodeWithTag("month-calendar").assertDoesNotExist()
         compose.onAllNodes(verticalScroll).assertCountEquals(0)
         val textNodes = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()
+            .filter { it.config.getOrNull(SemanticsProperties.TestTag) != "media-title" }
         textNodes.forEach { node ->
             val layouts = mutableListOf<TextLayoutResult>()
             node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
@@ -227,7 +272,7 @@ class QuickControlsDeviceTest {
         compose.runOnIdle { state.value = state.value.copy(buttons = List(24) { QuickButton("compact-$it", "Nút $it", "app", it) }) }
         compose.onNodeWithContentDescription("Trang 2").performClick()
         compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
-        assertEquals(header, compose.onNodeWithTag("deck-header").getUnclippedBoundsInRoot())
+        compose.onNodeWithTag("deck-header").assertIsDisplayed()
         val footer = compose.onNodeWithTag("page-indicators").getUnclippedBoundsInRoot()
         val grid = compose.onNodeWithTag("quick-grid").getUnclippedBoundsInRoot()
         compose.onAllNodes(quickButtons).assertCountEquals(24)

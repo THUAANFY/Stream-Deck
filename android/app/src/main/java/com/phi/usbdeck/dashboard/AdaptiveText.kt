@@ -2,6 +2,7 @@ package com.phi.usbdeck.dashboard
 
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,7 +30,8 @@ fun AdaptiveText(
     color: Color = MaterialTheme.colorScheme.onSurface,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     maxLines: Int = 1,
-    textAlign: TextAlign = TextAlign.Start
+    textAlign: TextAlign = TextAlign.Start,
+    allowFontLeading: Boolean = false
 ) {
     val resolvedStyle = remember(text, style) {
         if (style.fontFamily == DeckFonts.Heading) style.copy(fontFamily = DeckFonts.headingFor(text)) else style
@@ -39,22 +41,27 @@ fun AdaptiveText(
     BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
         val availableWidth = constraints.maxWidth
         val availableHeight = constraints.maxHeight
-        val font = remember(text, availableWidth, availableHeight, maxFontSize, maxLines, density, resolvedStyle) {
+        val font = remember(text, availableWidth, availableHeight, maxFontSize, maxLines, density, resolvedStyle, allowFontLeading) {
             var low = 1f
-            var high = maxFontSize.value
+            // Numeric glyphs have no accent headroom. Allow the font's empty leading
+            // outside the slot while bounding its visible line size and width.
+            var high = if (allowFontLeading) minOf(maxFontSize.value,
+                with(density) { availableHeight.toDp().toSp().value } / 1.35f) else maxFontSize.value
             repeat(10) {
                 val candidate = (low + high) / 2f
                 val measured = measurer.measure(
                     AnnotatedString(text),
                     resolvedStyle.copy(fontSize = candidate.sp, lineHeight = (candidate * 1.35f).sp),
                     maxLines = maxLines, overflow = TextOverflow.Clip,
-                    constraints = Constraints(maxWidth = availableWidth, maxHeight = availableHeight)
+                    constraints = Constraints(maxWidth = availableWidth,
+                        maxHeight = if (allowFontLeading) Constraints.Infinity else availableHeight)
                 )
                 if (measured.hasVisualOverflow) high = candidate else low = candidate
             }
             low.sp
         }
-        Text(text, Modifier.fillMaxWidth(), style = resolvedStyle, fontSize = font,
+        Text(text, Modifier.fillMaxWidth().then(if (allowFontLeading) Modifier.wrapContentHeight(unbounded = true) else Modifier),
+            style = resolvedStyle, fontSize = font,
             lineHeight = (font.value * 1.35f).sp, color = color,
             maxLines = maxLines, textAlign = textAlign)
     }

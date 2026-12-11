@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import com.phi.usbdeck.dashboard.DashboardScreen
 import com.phi.usbdeck.ui.theme.USBDeckTheme
+import com.phi.usbdeck.ui.theme.DeckStyle
 
 class MainActivity : ComponentActivity() {
     private lateinit var usbClient: UsbDeckClient
@@ -36,7 +37,8 @@ class MainActivity : ComponentActivity() {
                 // not reserve a band. Camera/cutout, navigation and floating-window insets stay safe.
                 val safeInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
                     .union(WindowInsets.waterfall).union(WindowInsets.captionBar).union(WindowInsets.ime)
-                Scaffold(modifier = Modifier.fillMaxSize(), contentWindowInsets = safeInsets) { innerPadding ->
+                Scaffold(modifier = Modifier.fillMaxSize(), contentWindowInsets = safeInsets,
+                    containerColor = DeckStyle.Background) { innerPadding ->
                     DashboardScreen(
                         state = usbClient.state,
                         onConnect = usbClient::connect,
@@ -44,6 +46,8 @@ class MainActivity : ComponentActivity() {
                         onVolumeChangeFinished = usbClient::finishVolumeChange,
                         onToggleMute = usbClient::toggleMute,
                         onRunAction = usbClient::runAction,
+                        onBrightnessChange = usbClient::changeBrightness,
+                        onBrightnessChangeFinished = usbClient::finishBrightnessChange,
                         modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                     )
                 }

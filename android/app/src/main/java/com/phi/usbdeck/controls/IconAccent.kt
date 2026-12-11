@@ -4,11 +4,11 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-internal const val DEFAULT_ICON_ACCENT = 0xFF51E9FF.toInt()
+internal const val DEFAULT_ICON_ACCENT = 0xFF4DE888.toInt()
 
 /** Static diagonal palette, computed with the thumbnail and cached with its content. */
-internal fun iconGradientStops(accent: Int): List<Int> {
-    if (accent == DEFAULT_ICON_ACCENT) return listOf(DEFAULT_ICON_ACCENT, 0xFF4B7BFF.toInt())
+internal fun iconGradientStops(accent: Int?): List<Int> {
+    if (accent == null) return listOf(0xFF16B87A.toInt(), DEFAULT_ICON_ACCENT, 0xFFB3F45B.toInt())
     val r = (accent shr 16 and 255) / 255f
     val g = (accent shr 8 and 255) / 255f
     val b = (accent and 255) / 255f
@@ -18,13 +18,21 @@ internal fun iconGradientStops(accent: Int): List<Int> {
     val saturation = if (high > 0) delta / high else 0f
     val bright = hsvColor(h, saturation * 0.70f, 1f)
     // A small hue shift makes the deep end richer without losing the logo's identity.
-    val deep = hsvColor((h - 18 + 360) % 360, saturation.coerceAtLeast(0.75f), (high * 0.78f).coerceAtLeast(0.65f))
+    val shift = when {
+        h < 60 || h > 300 -> -10f // red -> red-pink
+        h in 180f..280f -> 10f // blue -> deeper blue, rather than cyan
+        else -> 0f
+    }
+    val deep = hsvColor((h + shift + 360) % 360, saturation.coerceAtLeast(0.75f), (high * 0.78f).coerceAtLeast(0.65f))
     return listOf(bright, accent, deep)
 }
 
 /** Small, bounded histogram on the already downsized image. Transparent and neutral
  * backgrounds don't get a vote; the strongest chromatic cluster wins over RGB averaging. */
-internal fun extractIconAccent(pixels: IntArray): Int {
+internal fun extractIconAccent(pixels: IntArray): Int = findIconAccent(pixels) ?: DEFAULT_ICON_ACCENT
+
+/** Null distinguishes a neutral image from a genuinely green logo. */
+internal fun findIconAccent(pixels: IntArray): Int? {
     val weights = DoubleArray(24)
     val reds = DoubleArray(24)
     val greens = DoubleArray(24)
@@ -52,10 +60,10 @@ internal fun extractIconAccent(pixels: IntArray): Int {
         greens[bucket] += g * weight
         blues[bucket] += b * weight
     }
-    if (chromatic < max(2, (visible * 0.015f).roundToInt())) return DEFAULT_ICON_ACCENT
+    if (chromatic < max(2, (visible * 0.015f).roundToInt())) return null
     val bucket = weights.indices.maxBy { weights[it] }
     val weight = weights[bucket]
-    if (weight == 0.0) return DEFAULT_ICON_ACCENT
+    if (weight == 0.0) return null
     val r = (reds[bucket] / weight).toFloat()
     val g = (greens[bucket] / weight).toFloat()
     val b = (blues[bucket] / weight).toFloat()
@@ -66,6 +74,22 @@ internal fun extractIconAccent(pixels: IntArray): Int {
     val saturation = (delta / high).coerceIn(0.60f, 0.90f)
     val value = high.coerceAtLeast(0.90f)
     return hsvColor(hue, saturation, value)
+}
+
+/** Opaque charcoal face: more tint in the upper corner, less toward the bottom. */
+internal fun buttonFaceGradient(accent: Int, panel: Int, background: Int, strength: Float): List<Int> = listOf(
+    mixColor(panel, accent, strength),
+    mixColor(panel, accent, strength * 0.50f),
+    mixColor(background, accent, strength * 0.16f)
+)
+
+private fun mixColor(base: Int, tint: Int, amount: Float): Int {
+    val fraction = amount.coerceIn(0f, 1f)
+    fun channel(shift: Int): Int {
+        val start = base shr shift and 255
+        return (start + ((tint shr shift and 255) - start) * fraction).roundToInt().coerceIn(0, 255)
+    }
+    return (255 shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
 }
 
 private fun hsvColor(hue: Float, saturation: Float, value: Float): Int {
