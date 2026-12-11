@@ -1,11 +1,62 @@
 package com.phi.usbdeck.controls
 
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.util.Base64
+import android.util.LruCache
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import com.phi.usbdeck.ui.theme.DeckStyle
 
-fun decodeButtonImage(data: String?): ImageBitmap? {
+internal data class ButtonArtwork(val image: ImageBitmap? = null, val accent: Color = Color(DEFAULT_ICON_ACCENT),
+    val gradient: List<Color> = DeckStyle.ButtonGradient)
+
+/** Process-wide, content-addressed and bounded (~3.5 MiB of decoded pixels).
+ * All hash/decode/color work stays off the UI thread, including cache misses on page changes. */
+internal object ButtonArtworkCache {
+    private val cache = LruCache<String, ButtonArtwork>(96)
+    private val lock = Mutex()
+
+    suspend fun load(data: String?): ButtonArtwork = withContext(Dispatchers.Default) {
+        if (data == null || data.length > MAX_ICON_DATA_CHARS) return@withContext ButtonArtwork()
+        val key = MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        lock.withLock {
+            cache.get(key) ?: run {
+                val bitmap = decodeBitmap(data)
+                val result = if (bitmap == null) ButtonArtwork() else {
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                    val accent = extractIconAccent(pixels)
+                    ButtonArtwork(bitmap.asImageBitmap(), Color(accent), iconGradientStops(accent).map { Color(it) })
+                }
+                cache.put(key, result)
+                result
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberButtonArtwork(data: String?): ButtonArtwork {
+    val result = remember(data) { mutableStateOf(ButtonArtwork()) }
+    LaunchedEffect(data) { result.value = ButtonArtworkCache.load(data) }
+    return result.value
+}
+
+fun decodeButtonImage(data: String?): ImageBitmap? = decodeBitmap(data)?.asImageBitmap()
+
+private fun decodeBitmap(data: String?): Bitmap? {
     if (data == null || data.length > MAX_ICON_DATA_CHARS || !data.startsWith("data:image/png;base64,")) return null
     return try {
         val bytes = Base64.decode(data.substringAfter(','), Base64.NO_WRAP)
@@ -13,6 +64,6 @@ fun decodeButtonImage(data: String?): ImageBitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth !in 1..96 || bounds.outHeight !in 1..96) return null
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     } catch (_: IllegalArgumentException) { null }
 }

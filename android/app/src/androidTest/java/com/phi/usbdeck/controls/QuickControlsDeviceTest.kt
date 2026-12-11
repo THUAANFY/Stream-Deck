@@ -33,11 +33,13 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.phi.usbdeck.ComputerVolume
 import com.phi.usbdeck.UsbConnectionState
 import com.phi.usbdeck.UsbUiState
 import com.phi.usbdeck.dashboard.DashboardScreen
 import com.phi.usbdeck.ui.theme.USBDeckTheme
+import com.phi.usbdeck.ui.theme.DeckFonts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -61,9 +63,12 @@ class QuickControlsDeviceTest {
         it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
     }
 
-    @Test fun fixedSixByThreeGridFitsZeroSixSevenEighteenAndMoreWithLargeText() {
+    @Test fun eightByThreeSquareGridFitsTwoEightNineEighteenAndTwentyFour() {
         val state = mutableStateOf(UsbUiState(connection = UsbConnectionState.CONNECTED))
-        val longName = "Mở phần mềm Windows với tên rất dài cần hiển thị hai dòng".take(60)
+        val longName = "Mở phần mềm Windows với tên rất dài cần rút gọn có dấu".take(60)
+        // Optional real thumbnails from the connected user's existing icon store; no raster fixtures are generated.
+        val photo = InstrumentationRegistry.getArguments().getString("buttonIcon")
+        val secondPhoto = InstrumentationRegistry.getArguments().getString("secondIcon")
         var clicked: String? = null
         compose.setContent {
             USBDeckTheme {
@@ -76,32 +81,68 @@ class QuickControlsDeviceTest {
         }
         var referenceWidth = 0f
         var referenceHeight = 0f
-        for (count in listOf(0, 6, 7, 18, 22)) {
+        for (count in listOf(0, 1, 2, 8, 9, 18, 24, 25)) {
             compose.runOnIdle {
-                state.value = state.value.copy(buttons = List(count) { QuickButton("id-$it", if (it == 0) longName else "Nút $it", "app", it) }.reversed())
+                state.value = state.value.copy(buttons = List(count) {
+                    QuickButton("id-$it", if (count == 2) (if (it == 0) "YouTube" else "File") else if (it == 0) longName else "Nút $it",
+                        "app", it, actionType = if (count == 2 && it == 1) "explorer" else "application",
+                        imageData = if (count == 2 && it == 1) null else when (it % 3) { 0 -> photo; 1 -> secondPhoto; else -> null })
+                }.reversed())
             }
-            compose.onAllNodes(quickButtons).assertCountEquals(minOf(18, count))
+            compose.onAllNodes(quickButtons).assertCountEquals(minOf(24, count))
             compose.onAllNodes(verticalScroll).assertCountEquals(0)
             if (count == 0) compose.onNodeWithText("Thêm nút trong USB Deck trên Windows").assertIsDisplayed()
             else {
                 val grid = compose.onNodeWithTag("quick-grid").getUnclippedBoundsInRoot()
-                val cells = (0 until minOf(count, 18)).map { index ->
+                val area = compose.onNodeWithTag("quick-grid-area").getUnclippedBoundsInRoot()
+                assertEquals(area.left.value + area.right.value, grid.left.value + grid.right.value, 1f)
+                assertTrue(grid.top >= area.top && grid.bottom <= area.bottom)
+                val cells = (0 until minOf(count, 24)).map { index ->
                     compose.onNodeWithTag("quick-button:id-$index").assertIsDisplayed().getUnclippedBoundsInRoot()
                 }
-                if (count == 6) { referenceWidth = (cells[0].right - cells[0].left).value; referenceHeight = (cells[0].bottom - cells[0].top).value }
+                if (count == 1) { referenceWidth = (cells[0].right - cells[0].left).value; referenceHeight = (cells[0].bottom - cells[0].top).value }
                 cells.forEachIndexed { index, cell ->
                     assertTrue(cell.left >= grid.left && cell.right <= grid.right && cell.top >= grid.top && cell.bottom <= grid.bottom)
-                    assertEquals(referenceWidth, (cell.right - cell.left).value, 0.6f)
+                    assertEquals((cell.right - cell.left).value, (cell.bottom - cell.top).value, 0.1f)
+                    assertEquals(referenceWidth, (cell.right - cell.left).value, 0.1f)
                     assertEquals(referenceHeight, (cell.bottom - cell.top).value, 0.6f)
-                    if (index % 6 > 0) { assertTrue(cell.left > cells[index - 1].left); assertEquals(cells[index - 1].top.value, cell.top.value, 0.6f) }
-                    if (index >= 6) assertTrue(cell.top > cells[index - 6].top)
+                    if (index % 8 > 0) { assertTrue(cell.left > cells[index - 1].left); assertEquals(cells[index - 1].top.value, cell.top.value, 0.6f) }
+                    if (index >= 8) assertTrue(cell.top > cells[index - 8].top)
+                    val icon = compose.onNodeWithTag("quick-icon:id-$index", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                    val label = compose.onNodeWithTag("quick-label:id-$index", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                    assertEquals((cell.top.value + cell.bottom.value) / 2, (icon.top.value + label.bottom.value) / 2, 0.75f)
+                    assertEquals(cell.left.value + cell.right.value, icon.left.value + icon.right.value, 1f)
+                    assertTrue(icon.bottom < label.top)
+                    assertEquals(icon.right.value - icon.left.value, icon.bottom.value - icon.top.value, 0.6f)
+                    val iconRatio = (icon.bottom.value - icon.top.value) / (cell.bottom.value - cell.top.value)
+                    assertTrue("Icon ratio: $iconRatio", iconRatio in 0.42f..0.48f)
+                    assertTrue(label.top.value - icon.bottom.value in 4f..6.5f)
+                    assertTrue(icon.top.value - cell.top.value >= 3f && cell.bottom.value - label.bottom.value >= 3f)
+                    if (index % 8 > 0) {
+                        val previousIcon = compose.onNodeWithTag("quick-icon:id-${index - 1}", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                        val previousLabel = compose.onNodeWithTag("quick-label:id-${index - 1}", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                        assertEquals(previousIcon.top.value, icon.top.value, 0.6f)
+                        assertEquals(previousLabel.top.value, label.top.value, 0.6f)
+                        assertEquals(previousLabel.bottom.value, label.bottom.value, 0.6f)
+                    }
+                }
+                if (count == 2) {
+                    val youtube = mutableListOf<TextLayoutResult>()
+                    val file = mutableListOf<TextLayoutResult>()
+                    compose.onNodeWithText("YouTube", useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(youtube) }
+                    compose.onNodeWithText("File", useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(file) }
+                    assertEquals(youtube.single().firstBaseline, file.single().firstBaseline, 0.5f)
+                    assertEquals(DeckFonts.Content, youtube.single().layoutInput.style.fontFamily)
+                    assertEquals(DeckFonts.Content, file.single().layoutInput.style.fontFamily)
                 }
             }
             compose.runOnIdle { assertEquals(count, state.value.buttons.size) }
         }
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(longName, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertTrue(layouts.single().lineCount <= 2)
+        assertEquals(1, layouts.single().lineCount)
+        assertTrue(layouts.single().layoutInput.style.fontSize.value <= 11f)
+        assertEquals(DeckFonts.Content, layouts.single().layoutInput.style.fontFamily)
         assertTrue(layouts.single().isLineEllipsized(layouts.single().lineCount - 1))
         val before = compose.onNodeWithTag("quick-button:id-0").getUnclippedBoundsInRoot()
         compose.onNodeWithTag("quick-button:id-0").performClick()
@@ -109,9 +150,13 @@ class QuickControlsDeviceTest {
         compose.onNodeWithTag("quick-button:id-0").assertIsNotEnabled()
         compose.onNodeWithTag("quick-button:id-1").assertIsEnabled()
         assertEquals(before, compose.onNodeWithTag("quick-button:id-0").getUnclippedBoundsInRoot())
+        compose.runOnIdle { state.value = state.value.copy(pendingButtonIds = emptySet(),
+            buttonFeedback = mapOf("id-0" to com.phi.usbdeck.ButtonFeedback(false, "Không tìm thấy ứng dụng"))) }
+        compose.onNodeWithTag("quick-button:id-0").assertIsEnabled()
+        assertEquals(before, compose.onNodeWithTag("quick-button:id-0").getUnclippedBoundsInRoot())
         compose.runOnIdle { state.value = state.value.copy(connection = UsbConnectionState.LOST, pendingButtonIds = emptySet(), actionMessage = "Mất kết nối") }
         compose.onNodeWithTag("quick-button:id-1").assertIsNotEnabled()
-        compose.onAllNodes(quickButtons).assertCountEquals(18)
+        compose.onAllNodes(quickButtons).assertCountEquals(24)
     }
 
     @Test fun volumeDragLocksPagerUntilReleaseThenNormalPageSwipeWorks() {
@@ -157,7 +202,18 @@ class QuickControlsDeviceTest {
         compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
         compose.onNodeWithText("Pin điện thoại").assertIsDisplayed()
         compose.onNodeWithTag("volume-slider").assertIsDisplayed()
+        val header = compose.onNodeWithTag("deck-header").getUnclippedBoundsInRoot()
+        val clock = compose.onNodeWithTag("clock-panel").getUnclippedBoundsInRoot()
+        val system = compose.onNodeWithTag("system-panel").getUnclippedBoundsInRoot()
         val calendar = compose.onNodeWithTag("month-calendar").getUnclippedBoundsInRoot()
+        assertTrue(clock.right < calendar.left && calendar.right < system.left)
+        assertTrue(calendar.right - calendar.left > clock.right - clock.left)
+        assertTrue(calendar.right - calendar.left > system.right - system.left)
+        assertEquals(clock.top.value, calendar.top.value, 0.6f)
+        assertEquals(system.top.value, calendar.top.value, 0.6f)
+        assertEquals(clock.bottom.value, calendar.bottom.value, 0.6f)
+        assertEquals(system.bottom.value, calendar.bottom.value, 0.6f)
+        assertTrue(header.bottom <= calendar.top)
         val dots = compose.onNodeWithTag("page-indicators").getUnclippedBoundsInRoot()
         val last = compose.onNodeWithTag("calendar-week-5").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(last.bottom <= calendar.bottom && calendar.bottom <= dots.top)
@@ -168,15 +224,17 @@ class QuickControlsDeviceTest {
             node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
             layouts.forEach { assertTrue("Clipped text: ${it.layoutInput.text}", !it.hasVisualOverflow) }
         }
-        compose.runOnIdle { state.value = state.value.copy(buttons = List(18) { QuickButton("compact-$it", "Nút $it", "app", it) }) }
+        compose.runOnIdle { state.value = state.value.copy(buttons = List(24) { QuickButton("compact-$it", "Nút $it", "app", it) }) }
         compose.onNodeWithContentDescription("Trang 2").performClick()
         compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
+        assertEquals(header, compose.onNodeWithTag("deck-header").getUnclippedBoundsInRoot())
         val footer = compose.onNodeWithTag("page-indicators").getUnclippedBoundsInRoot()
         val grid = compose.onNodeWithTag("quick-grid").getUnclippedBoundsInRoot()
-        compose.onAllNodes(quickButtons).assertCountEquals(18)
-        repeat(18) { index ->
+        compose.onAllNodes(quickButtons).assertCountEquals(24)
+        repeat(24) { index ->
             val cell = compose.onNodeWithTag("quick-button:compact-$index").assertIsDisplayed().getUnclippedBoundsInRoot()
-            assertTrue(cell.top >= grid.top && cell.bottom <= grid.bottom && cell.bottom <= footer.top)
+            assertTrue("Cell $index: $cell; grid=$grid; footer=$footer",
+                cell.top >= grid.top && cell.bottom <= grid.bottom && cell.bottom <= footer.top)
         }
         compose.onAllNodes(verticalScroll).assertCountEquals(0)
     }

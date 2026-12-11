@@ -21,13 +21,48 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import com.phi.usbdeck.controls.ButtonArtworkCache
+import com.phi.usbdeck.controls.decodeButtonImage
+import androidx.compose.ui.graphics.toPixelMap
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 
 /** Opt-in only: uses existing Windows buttons, never writes the Windows configuration. */
 @RunWith(AndroidJUnit4::class)
 class UsbDashboardLiveTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    @Test fun layoutsSentThroughUsbKeepAllDataButDisplayAtMostEighteenButtons() {
+    @Test fun existingThumbnailColorsArePreservedAndArtworkIsCachedByContent() {
+        assumeTrue("Requires explicit liveUsb=true and existing custom button icons",
+            InstrumentationRegistry.getArguments().getString("liveUsb") == "true")
+        lateinit var client: UsbDeckClient
+        compose.runOnIdle {
+            val field = MainActivity::class.java.getDeclaredField("usbClient").apply { isAccessible = true }
+            client = field.get(compose.activity) as UsbDeckClient
+        }
+        compose.onNodeWithTag("connect-usb").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(12000) { client.state.connection == UsbConnectionState.CONNECTED && client.state.buttons.isNotEmpty() }
+        val icons = client.state.buttons.mapNotNull { it.imageData }.distinct()
+        assumeTrue("Configure a button with a custom image on Windows", icons.isNotEmpty())
+        for (data in icons) {
+            val artwork = runBlocking { ButtonArtworkCache.load(data) }
+            assertNotNull(artwork.image)
+            val source = decodeButtonImage(data)!!
+            val original = source.toPixelMap()
+            val displayed = artwork.image!!.toPixelMap()
+            assertEquals(source.width, displayed.width)
+            assertEquals(source.height, displayed.height)
+            for (y in 0 until source.height) for (x in 0 until source.width) {
+                assertEquals(original[x, y], displayed[x, y])
+            }
+            val equivalentContent = String(data.toCharArray())
+            assertSame(artwork, runBlocking { ButtonArtworkCache.load(equivalentContent) })
+        }
+    }
+
+    @Test fun layoutsSentThroughUsbDisplayAllTwentyFourAndKeepOverflowData() {
         assumeTrue("Requires explicit overflowUsb=true and the USB layout fixture server",
             InstrumentationRegistry.getArguments().getString("overflowUsb") == "true")
         lateinit var client: UsbDeckClient
@@ -39,13 +74,22 @@ class UsbDashboardLiveTest {
         compose.waitUntil(10000) { client.state.connection == UsbConnectionState.CONNECTED }
         compose.onNodeWithContentDescription("Trang 2").performSemanticsAction(SemanticsActions.OnClick) { it() }
         val buttons = SemanticsMatcher("quick button") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("quick-button:") == true }
-        for (count in listOf(0, 6, 7, 18, 22)) {
+        for (count in listOf(2, 8, 9, 18, 24, 25, 0)) {
             compose.waitUntil(15000) { client.state.buttons.size == count }
-            compose.onAllNodes(buttons).assertCountEquals(minOf(count, 18))
+            compose.onAllNodes(buttons).assertCountEquals(minOf(count, 24))
             if (count == 0) compose.onNodeWithText("Thêm nút trong USB Deck trên Windows").assertIsDisplayed()
-            else compose.onNodeWithTag("quick-button:fixture-${minOf(count, 18) - 1}").assertIsDisplayed()
-            if (count > 18) compose.onNodeWithTag("quick-button:fixture-18").assertDoesNotExist()
+            else compose.onNodeWithTag("quick-button:${client.state.buttons[minOf(count, 24) - 1].id}").assertIsDisplayed()
+            if (count > 24) {
+                compose.onNodeWithTag("quick-button:${client.state.buttons[24].id}").assertDoesNotExist()
+                compose.onNodeWithText("Điều khiển nhanh · 24/25").assertIsDisplayed()
+            }
             org.junit.Assert.assertEquals(count, client.state.buttons.size)
+            if (count > 0) {
+                val button = client.state.buttons[minOf(count, 24) - 1]
+                val id = button.id
+                compose.onNodeWithTag("quick-button:$id").performSemanticsAction(SemanticsActions.OnClick) { it() }
+                compose.waitUntil(10000) { id !in client.state.pendingButtonIds && client.state.actionMessage == "Đã thực hiện: ${button.label}" }
+            }
         }
     }
 
@@ -59,10 +103,10 @@ class UsbDashboardLiveTest {
         }
         compose.onNodeWithTag("connect-usb").performSemanticsAction(SemanticsActions.OnClick) { it() }
         compose.waitUntil(12000) { client.state.connection == UsbConnectionState.CONNECTED && client.state.volume != null }
-        val visible = client.state.buttons.sortedBy { it.order }.take(18)
+        val visible = client.state.buttons.sortedBy { it.order }.take(24)
         val website = visible.firstOrNull { it.actionType == "link" }
         val software = visible.firstOrNull { it.actionType == "application" || it.actionType == "explorer" }
-        assumeTrue("Configure a website and software button among the first 18 on Windows", website != null && software != null)
+        assumeTrue("Configure a website and software button among the first 24 on Windows", website != null && software != null)
         val initialLevel = client.state.volume!!.level
         val initialMute = client.state.volume!!.muted
         try {

@@ -1,0 +1,141 @@
+package com.phi.usbdeck.ui.icons
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.dp
+
+/** Lucide 0.468.0 official vectors, converted to Compose paths (no raster assets).
+ * Source: https://github.com/lucide-icons/lucide/tree/0.468.0/icons
+ * ISC / Feather MIT notices: assets/licenses/lucide.txt.
+ */
+object Lucide {
+    val Clock by lazy {
+        vector("clock",
+            "M2 12 a10 10 0 1 0 20 0 a10 10 0 1 0 -20 0",
+            "M12 6 12 12 16 14"
+        )
+    }
+    val Battery by lazy {
+        vector("battery",
+            "M4 7 h12 a2 2 0 0 1 2 2 v6 a2 2 0 0 1 -2 2 h-12 a2 2 0 0 1 -2 -2 v-6 a2 2 0 0 1 2 -2 Z",
+            "M22 11 L22 13"
+        )
+    }
+    val BatteryCharging by lazy {
+        vector("battery-charging",
+            "M15 7h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2",
+            "M6 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h1",
+            "m11 7-3 5h4l-3 5",
+            "M22 11 L22 13"
+        )
+    }
+    val Zap by lazy {
+        vector("zap",
+            "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"
+        )
+    }
+    val Volume2 by lazy {
+        vector("volume-2",
+            "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+            "M16 9a5 5 0 0 1 0 6",
+            "M19.364 18.364a9 9 0 0 0 0-12.728"
+        )
+    }
+    val VolumeX by lazy {
+        vector("volume-x",
+            "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+            "M22 9 L16 15",
+            "M16 9 L22 15"
+        )
+    }
+    val CalendarDays by lazy {
+        vector("calendar-days",
+            "M8 2v4",
+            "M16 2v4",
+            "M5 4 h14 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-14 a2 2 0 0 1 2 -2 Z",
+            "M3 10h18",
+            "M8 14h.01",
+            "M12 14h.01",
+            "M16 14h.01",
+            "M8 18h.01",
+            "M12 18h.01",
+            "M16 18h.01"
+        )
+    }
+    val Usb by lazy {
+        vector("usb",
+            "M9 7 a1 1 0 1 0 2 0 a1 1 0 1 0 -2 0",
+            "M3 20 a1 1 0 1 0 2 0 a1 1 0 1 0 -2 0",
+            "M4.7 19.3 19 5",
+            "m21 3-3 1 2 2Z",
+            "M9.26 7.68 5 12l2 5",
+            "m10 14 5 2 3.5-3.5",
+            "m18 12 1-1 1 1-1 1Z"
+        )
+    }
+    val ChevronLeft by lazy {
+        vector("chevron-left",
+            "m15 18-6-6 6-6"
+        )
+    }
+    val ChevronRight by lazy {
+        vector("chevron-right",
+            "m9 18 6-6-6-6"
+        )
+    }
+    val Globe by lazy {
+        vector("globe",
+            "M2 12 a10 10 0 1 0 20 0 a10 10 0 1 0 -20 0",
+            "M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20",
+            "M2 12h20"
+        )
+    }
+    val AppWindow by lazy {
+        vector("app-window",
+            "M4 4 h16 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-12 a2 2 0 0 1 2 -2 Z",
+            "M10 4v4",
+            "M2 8h20",
+            "M6 4v4"
+        )
+    }
+    val FolderOpen by lazy {
+        vector("folder-open",
+            "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"
+        )
+    }
+    val Keyboard by lazy {
+        vector("keyboard",
+            "M10 8h.01",
+            "M12 12h.01",
+            "M14 8h.01",
+            "M16 12h.01",
+            "M18 8h.01",
+            "M6 8h.01",
+            "M7 16h10",
+            "M8 12h.01",
+            "M4 4 h16 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-12 a2 2 0 0 1 2 -2 Z"
+        )
+    }
+    val LayoutGrid by lazy {
+        vector("layout-grid",
+            "M4 3 h5 a1 1 0 0 1 1 1 v5 a1 1 0 0 1 -1 1 h-5 a1 1 0 0 1 -1 -1 v-5 a1 1 0 0 1 1 -1 Z",
+            "M15 3 h5 a1 1 0 0 1 1 1 v5 a1 1 0 0 1 -1 1 h-5 a1 1 0 0 1 -1 -1 v-5 a1 1 0 0 1 1 -1 Z",
+            "M15 14 h5 a1 1 0 0 1 1 1 v5 a1 1 0 0 1 -1 1 h-5 a1 1 0 0 1 -1 -1 v-5 a1 1 0 0 1 1 -1 Z",
+            "M4 14 h5 a1 1 0 0 1 1 1 v5 a1 1 0 0 1 -1 1 h-5 a1 1 0 0 1 -1 -1 v-5 a1 1 0 0 1 1 -1 Z"
+        )
+    }
+
+    private fun vector(name: String, vararg paths: String): ImageVector {
+        val builder = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        paths.forEach { data ->
+            builder.addPath(PathParser().parsePathString(data).toNodes(), fill = null,
+                stroke = SolidColor(Color.Black), strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        }
+        return builder.build()
+    }
+}

@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import com.phi.usbdeck.ui.theme.DeckFonts
 
 /** Fits bounded dashboard labels without clipping or introducing a nested scroll area. */
 @Composable
@@ -30,19 +31,22 @@ fun AdaptiveText(
     maxLines: Int = 1,
     textAlign: TextAlign = TextAlign.Start
 ) {
+    val resolvedStyle = remember(text, style) {
+        if (style.fontFamily == DeckFonts.Heading) style.copy(fontFamily = DeckFonts.headingFor(text)) else style
+    }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
         val availableWidth = constraints.maxWidth
         val availableHeight = constraints.maxHeight
-        val font = remember(text, availableWidth, availableHeight, maxFontSize, maxLines, density, style) {
+        val font = remember(text, availableWidth, availableHeight, maxFontSize, maxLines, density, resolvedStyle) {
             var low = 1f
             var high = maxFontSize.value
             repeat(10) {
                 val candidate = (low + high) / 2f
                 val measured = measurer.measure(
                     AnnotatedString(text),
-                    style.copy(fontSize = candidate.sp, lineHeight = (candidate * 1.15f).sp),
+                    resolvedStyle.copy(fontSize = candidate.sp, lineHeight = (candidate * 1.35f).sp),
                     maxLines = maxLines, overflow = TextOverflow.Clip,
                     constraints = Constraints(maxWidth = availableWidth, maxHeight = availableHeight)
                 )
@@ -50,8 +54,8 @@ fun AdaptiveText(
             }
             low.sp
         }
-        Text(text, Modifier.fillMaxWidth(), style = style, fontSize = font,
-            lineHeight = (font.value * 1.15f).sp, color = color,
+        Text(text, Modifier.fillMaxWidth(), style = resolvedStyle, fontSize = font,
+            lineHeight = (font.value * 1.35f).sp, color = color,
             maxLines = maxLines, textAlign = textAlign)
     }
 }

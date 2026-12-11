@@ -29,6 +29,7 @@ enum class UsbConnectionState(val label: String) {
 }
 
 data class ComputerVolume(val level: Int, val muted: Boolean, val revision: Long)
+data class ButtonFeedback(val ok: Boolean, val message: String)
 
 data class UsbUiState(
     val connection: UsbConnectionState = UsbConnectionState.DISCONNECTED,
@@ -43,7 +44,8 @@ data class UsbUiState(
     val mutePending: Boolean = false,
     val buttons: List<QuickButton> = emptyList(),
     val pendingButtonIds: Set<String> = emptySet(),
-    val actionMessage: String? = null
+    val actionMessage: String? = null,
+    val buttonFeedback: Map<String, ButtonFeedback> = emptyMap()
 ) {
     val canConnect: Boolean
         get() = connection == UsbConnectionState.DISCONNECTED || connection == UsbConnectionState.LOST
@@ -159,7 +161,8 @@ class UsbDeckClient {
         val id = UUID.randomUUID().toString()
         val timer = Runnable { finishAction(id, false, "Quá thời gian chờ. Kiểm tra Windows trước khi thử lại.") }
         actionRequests[id] = ActionRequest(buttonId, button.label, timer)
-        state = state.copy(pendingButtonIds = state.pendingButtonIds + buttonId, actionMessage = "Đang chạy ${button.label}…")
+        state = state.copy(pendingButtonIds = state.pendingButtonIds + buttonId,
+            buttonFeedback = state.buttonFeedback - buttonId, actionMessage = "Đang chạy ${button.label}…")
         val payload = JSONObject().put("type", "run_action").put("requestId", id).put("buttonId", buttonId)
         if (socket?.send(payload.toString()) != true) {
             endConnection("Không gửi được lệnh. Hãy kết nối USB lại.")
@@ -173,6 +176,7 @@ class UsbDeckClient {
         handler.removeCallbacks(request.timer)
         state = state.copy(
             pendingButtonIds = state.pendingButtonIds - request.buttonId,
+            buttonFeedback = state.buttonFeedback + (request.buttonId to ButtonFeedback(ok, error ?: if (ok) "Đã thực hiện" else "Thao tác thất bại")),
             actionMessage = if (ok) "Đã thực hiện: ${request.label}" else "${request.label}: ${error ?: "Thao tác thất bại."}"
         )
     }
@@ -201,7 +205,7 @@ class UsbDeckClient {
         actionRequests.filterValues { it.buttonId !in ids }.keys.toList().forEach { id ->
             finishAction(id, false, "Nút đã bị xóa trên Windows.")
         }
-        state = state.copy(buttons = buttons)
+        state = state.copy(buttons = buttons, buttonFeedback = state.buttonFeedback.filterKeys { it in ids })
     }
 
     fun changeVolume(level: Int) {
@@ -389,6 +393,7 @@ class UsbDeckClient {
         state = UsbUiState(
             connection = UsbConnectionState.LOST, message = message, volume = state.volume,
             buttons = state.buttons,
+            buttonFeedback = state.buttonFeedback + state.pendingButtonIds.associateWith { ButtonFeedback(false, "Mất kết nối khi chờ kết quả") },
             actionMessage = if (state.pendingButtonIds.isNotEmpty()) "Mất kết nối khi chờ kết quả. Kiểm tra Windows trước khi thử lại." else state.actionMessage
         )
     }

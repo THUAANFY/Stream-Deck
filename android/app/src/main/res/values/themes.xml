@@ -2,9 +2,9 @@
     <style name="Base.Theme.USBDeck" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowBackground">#121212</item>
-        <item name="android:statusBarColor">#121212</item>
-        <item name="android:navigationBarColor">#121212</item>
+        <item name="android:windowBackground">#080B16</item>
+        <item name="android:statusBarColor">#080B16</item>
+        <item name="android:navigationBarColor">#080B16</item>
     </style>
     <style name="Theme.USBDeck" parent="Base.Theme.USBDeck" />
 </resources>

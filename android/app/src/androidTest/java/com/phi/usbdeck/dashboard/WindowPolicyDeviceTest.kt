@@ -50,10 +50,10 @@ class WindowPolicyDeviceTest {
         val insets = ViewCompat.getRootWindowInsets(window.decorView)!!
         val safe = insets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.captionBar())
         val stableTop = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars()).top
-        val pager = compose.onNodeWithTag("deck-pager").fetchSemanticsNode().boundsInRoot
+        val content = compose.onNodeWithTag("deck-content").fetchSemanticsNode().boundsInRoot
         val dots = compose.onNodeWithTag("page-indicators").fetchSemanticsNode().boundsInRoot
-        assertTrue(pager.top >= safe.top && dots.bottom <= window.decorView.height - safe.bottom)
-        if (safe.top == 0 && stableTop > 0) assertTrue("Old status-bar padding remains", pager.top < stableTop)
+        assertTrue(content.top >= safe.top && dots.bottom <= window.decorView.height - safe.bottom)
+        if (safe.top == 0 && stableTop > 0) assertTrue("Old status-bar padding remains", content.top < stableTop)
         compose.onNodeWithContentDescription("Trang 2").performSemanticsAction(SemanticsActions.OnClick) { it() }
         compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
         assertForegroundPolicy()
