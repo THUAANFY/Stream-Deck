@@ -4,6 +4,7 @@ import { MAX_LAYOUT_BYTES } from '../shared/buttons.ts'
 import type { UsbStatus } from '../shared/usb'
 import type { VolumeController, VolumeState } from './volume-service'
 import type { ActionController } from './action-runner'
+import { isOverviewShortcut, type OverviewShortcuts } from './overview-shortcuts.ts'
 import type {
   BrightnessState,
   MediaAction,
@@ -38,7 +39,8 @@ export function startUsbServer(
   launchNotepad: () => Promise<void> = openNotepad,
   volume?: VolumeController,
   actions?: ActionController,
-  system?: SystemController
+  system?: SystemController,
+  shortcuts?: OverviewShortcuts
 ): { close: () => Promise<void> } {
   const server = new WebSocketServer({
     host: HOST,
@@ -144,6 +146,7 @@ export function startUsbServer(
   })
 
   server.on('connection', (socket) => {
+    const shortcutPending = new Set<string>()
     alive.add(socket)
     socket.on('error', () => socket.terminate())
     socket.on('pong', () => alive.add(socket))
@@ -227,10 +230,8 @@ export function startUsbServer(
         send(socket, { type: 'error', message: 'Thông điệp phải là một đối tượng JSON.' })
         return
       }
-      const { type, requestId, level, muted, buttonId, sessionId, action } = message as Record<
-        string,
-        unknown
-      >
+      const { type, requestId, level, muted, buttonId, sessionId, action, actionId } =
+        message as Record<string, unknown>
       if (
         typeof type !== 'string' ||
         typeof requestId !== 'string' ||
@@ -238,6 +239,44 @@ export function startUsbServer(
         requestId.length > 128
       ) {
         send(socket, { type: 'error', message: 'Thiếu hoặc sai kiểu type/requestId.' })
+        return
+      }
+      if (type === 'windows_shortcut') {
+        if (!isOverviewShortcut(actionId) || !shortcuts) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'Phím tắt Windows không khả dụng hoặc ID không hợp lệ.'
+          })
+          return
+        }
+        if (shortcutPending.has(actionId)) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'Phím tắt đang chờ Windows.'
+          })
+          return
+        }
+        shortcutPending.add(actionId)
+        void Promise.resolve()
+          .then(() => shortcuts.run(actionId))
+          .then(
+            () => send(socket, { type: 'result', requestId, ok: true }),
+            (error: unknown) =>
+              send(socket, {
+                type: 'result',
+                requestId,
+                ok: false,
+                error:
+                  error instanceof Error
+                    ? error.message.slice(0, 160)
+                    : 'Không gửi được phím tắt Windows.'
+              })
+          )
+          .finally(() => shortcutPending.delete(actionId))
         return
       }
       if (type === 'run_action') {

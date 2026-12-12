@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
  * ISC / Feather MIT notices: assets/licenses/lucide.txt.
  */
 object Lucide {
+    val Monitor by lazy { vector("monitor", "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M8 21h8", "M12 17v4") }
     val SkipBack by lazy { vector("skip-back", "M19 20 9 12l10-8v16Z", "M5 19V5") }
     val Play by lazy { vector("play", "M6 3 20 12 6 21Z") }
     val Pause by lazy {

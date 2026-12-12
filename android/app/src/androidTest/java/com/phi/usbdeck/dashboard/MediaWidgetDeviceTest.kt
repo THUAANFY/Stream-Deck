@@ -55,16 +55,24 @@ class MediaWidgetDeviceTest {
         val previous = before.getValue("media-previous")
         val middle = before.getValue("media-play-pause")
         val next = before.getValue("media-next")
+        val titleBounds = compose.onNodeWithTag("media-title").getUnclippedBoundsInRoot()
+        val subtitleBounds = compose.onNodeWithTag("media-subtitle").getUnclippedBoundsInRoot()
+        assertEquals(titleBounds.left, subtitleBounds.left)
+        assertTrue((subtitleBounds.top - titleBounds.bottom).value in 4f..6f)
+        assertTrue((before.getValue("media-controls").top - subtitleBounds.bottom).value in 7f..12f)
+        assertEquals((before.getValue("media-panel").left + 2.dp).value, titleBounds.left.value, 0.5f)
+        assertTrue(before.getValue("media-controls").bottom < before.getValue("media-panel").bottom - 8.dp)
+        compose.onNodeWithTag("media-status").assertDoesNotExist()
         assertTrue(previous.right < middle.left && middle.right < next.left)
         assertTrue(middle.bottom - middle.top > previous.bottom - previous.top)
         assertEquals(previous.top.value + previous.bottom.value, middle.top.value + middle.bottom.value, 0.6f)
         assertEquals(next.top.value + next.bottom.value, middle.top.value + middle.bottom.value, 0.6f)
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithTag("media-title").performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertTrue(layouts.single().lineCount <= 2)
+        assertEquals(2, layouts.single().lineCount)
         assertTrue(layouts.single().isLineEllipsized(layouts.single().lineCount - 1))
         assertEquals(DeckFonts.Content, layouts.single().layoutInput.style.fontFamily)
-        assertTrue(layouts.single().layoutInput.style.fontSize.value in 13.5f..16f)
+        assertTrue(layouts.single().layoutInput.style.fontSize.value in 16f..18.5f)
         compose.onNodeWithContentDescription("Tạm dừng").assertIsEnabled()
         compose.onNodeWithContentDescription("Bài trước").assertIsEnabled()
         compose.onNodeWithContentDescription("Bài tiếp theo").assertIsNotEnabled()
@@ -94,7 +102,19 @@ class MediaWidgetDeviceTest {
         compose.runOnIdle { state.value = state.value.copy(connection = UsbConnectionState.CONNECTED) }
         compose.onNodeWithTag("media-next").performClick()
         compose.runOnIdle { assertEquals("session-b" to "next", actions.last()) }
-        for ((tag, bounds) in before) assertEquals(bounds, compose.onNodeWithTag(tag).getUnclippedBoundsInRoot())
+        assertEquals(before.getValue("media-panel"), compose.onNodeWithTag("media-panel").getUnclippedBoundsInRoot())
+        // A one-line title keeps its source adjacent and brings the controls up naturally.
+        val shortTitle = compose.onNodeWithTag("media-title").getUnclippedBoundsInRoot()
+        val shortSubtitle = compose.onNodeWithTag("media-subtitle").getUnclippedBoundsInRoot()
+        assertEquals(shortTitle.left, shortSubtitle.left)
+        assertTrue((shortSubtitle.top - shortTitle.bottom).value in 4f..6f)
+        for ((tag, bounds) in before.filterKeys { it != "media-panel" }) {
+            val current = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+            assertEquals(bounds.left, current.left)
+            assertEquals(bounds.right, current.right)
+            assertEquals(bounds.bottom - bounds.top, current.bottom - current.top)
+            assertTrue(current.top <= bounds.top)
+        }
     }
 
     @Test fun pendingEmptyErrorAndPartialMetadataRemainDistinctWithoutChangingGeometry() {
@@ -132,10 +152,11 @@ class MediaWidgetDeviceTest {
             }
         }
         val card = compose.onNodeWithTag("media-panel").getUnclippedBoundsInRoot()
-        for (tag in listOf("media-title", "media-subtitle", "media-status", "media-previous", "media-play-pause", "media-next")) {
+        for (tag in listOf("media-title", "media-subtitle", "media-previous", "media-play-pause", "media-next")) {
             val bounds = compose.onNodeWithTag(tag).assertIsDisplayed().getUnclippedBoundsInRoot()
             assertTrue("$tag: $bounds; $card", bounds.left >= card.left && bounds.right <= card.right && bounds.top >= card.top && bounds.bottom <= card.bottom)
         }
+        compose.onNodeWithTag("media-status").assertDoesNotExist()
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).assertCountEquals(0)
     }
 }

@@ -9,12 +9,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -28,7 +31,8 @@ import com.phi.usbdeck.ui.theme.DeckStyle
 
 @Composable
 internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
-    onAction: (sessionId: String, action: String) -> Unit = { _, _ -> }, contentPadding: Dp? = null) {
+    onAction: (sessionId: String, action: String) -> Unit = { _, _ -> }, contentPadding: Dp? = null,
+    onShortcut: (String) -> Unit = {}) {
     val media = state.media
     val playing = media?.playback == "playing"
     val middleAction = if (playing) "pause" else "play"
@@ -43,53 +47,58 @@ internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
     }
     val subtitle = if (media?.hasSession == true) listOf(media.artist, media.source)
         .filter { it.isNotBlank() }.distinct().joinToString(" · ") else ""
-    val status = when {
-        state.connection != UsbConnectionState.CONNECTED -> "Chưa kết nối USB"
+    val notice = when {
+        state.connection != UsbConnectionState.CONNECTED -> null // Already shown in the title.
         state.mediaMessage != null -> state.mediaMessage
         state.mediaError != null -> state.mediaError
-        media == null || media.status == "loading" -> "Đang đồng bộ media"
-        !media.hasSession -> ""
-        playing -> "Đang phát"
-        media.playback == "paused" -> "Tạm dừng"
-        media.playback == "stopped" -> "Đã dừng"
-        else -> ""
+        else -> null
     }
     BoxWithConstraints(modifier.testTag("media-panel")) {
         val compact = maxHeight < 180.dp
         val pad = contentPadding ?: if (compact) 4.dp else 8.dp
-        val gap = if (compact) 4.dp else 8.dp
-        val availableHeight = (maxHeight - pad * 2).coerceAtLeast(1.dp)
-        val footerHeight = minOf(17.dp, availableHeight * 0.10f)
+        val topInset = minOf(6.dp, maxHeight * 0.025f)
+        val availableHeight = (maxHeight - pad * 2 - topInset).coerceAtLeast(1.dp)
+        val infoToControlsGap = minOf(if (compact) 12.dp else 16.dp, availableHeight * 0.08f)
+        // Budget for a possible error without moving the controls when it appears.
+        val noticeHeight = minOf(17.dp, availableHeight * 0.10f)
         val controlsHeight = minOf(66.dp, availableHeight * 0.34f)
         val middleSize = minOf(controlsHeight, maxWidth * 0.26f)
         val sideSize = minOf(50.dp, middleSize * 0.78f)
-        val infoHeight = (availableHeight - footerHeight - controlsHeight - gap * 2).coerceAtLeast(1.dp)
-        val infoPad = minOf(8.dp, infoHeight * 0.09f)
-        val textHeight = (infoHeight - infoPad * 2).coerceAtLeast(1.dp)
-        val subtitleHeight = minOf(18.dp, textHeight * 0.28f)
-        val titleHeight = (textHeight - subtitleHeight - 2.dp).coerceAtLeast(1.dp)
+        val infoBudget = (availableHeight - noticeHeight - controlsHeight - infoToControlsGap - 4.dp).coerceAtLeast(1.dp)
+        val subtitleHeight = minOf(18.dp, infoBudget * 0.25f)
+        val textGap = minOf(5.dp, infoBudget * 0.07f)
+        val titleHeight = (infoBudget - subtitleHeight - textGap).coerceAtLeast(1.dp)
         val buttonGap = minOf(12.dp, maxWidth * 0.03f)
-        val fontScale = LocalDensity.current.fontScale
-        val titleFont = minOf(16f, titleHeight.value / (2f * 1.25f * fontScale)).coerceAtLeast(1f).sp
+        val density = LocalDensity.current
+        val fontScale = density.fontScale
+        var connectedInfoHeight by remember { mutableIntStateOf(0) }
+        val heldInfoHeight = if (state.connection != UsbConnectionState.CONNECTED)
+            with(density) { connectedInfoHeight.toDp() } else 0.dp
+        val baseTitleSize = minOf(16f, titleHeight.value / (2f * 1.25f * fontScale)).coerceAtLeast(1f)
+        val titleFont = minOf(baseTitleSize + 2.5f, titleHeight.value / (2f * fontScale))
+            .coerceAtLeast(baseTitleSize).sp
+        // Keep the existing line slots and compensate the top padding in the gap below.
+        val titleLineHeight = (baseTitleSize * 1.25f).sp
+        val titleInset = minOf(5.dp, infoToControlsGap * 0.4f)
         val subtitleFont = minOf(12f, subtitleHeight.value / (1.35f * fontScale)).coerceAtLeast(1f).sp
-        Column(Modifier.fillMaxSize().padding(pad), verticalArrangement = Arrangement.spacedBy(gap)) {
-            Row(Modifier.fillMaxWidth().height(infoHeight).neuWell(12.dp).padding(infoPad),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Lucide.Music2, null, Modifier.size(minOf(18.dp, textHeight * 0.5f)), tint = DeckStyle.SecondaryText)
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Box(Modifier.fillMaxWidth().height(titleHeight), contentAlignment = Alignment.CenterStart) {
-                        Text(title, Modifier.fillMaxWidth().testTag("media-title"), style = MaterialTheme.typography.bodyMedium,
-                            fontSize = titleFont, lineHeight = (titleFont.value * 1.25f).sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    Box(Modifier.fillMaxWidth().height(subtitleHeight), contentAlignment = Alignment.CenterStart) {
-                        if (subtitle.isNotEmpty()) Text(subtitle, Modifier.fillMaxWidth().testTag("media-subtitle"),
+        Column(Modifier.fillMaxSize().padding(pad).padding(top = topInset)) {
+            Box(Modifier.fillMaxWidth().heightIn(min = heldInfoHeight).onSizeChanged {
+                if (state.connection == UsbConnectionState.CONNECTED) connectedInfoHeight = it.height
+            }) {
+                Column(Modifier.fillMaxWidth().padding(top = titleInset)) {
+                    Text(title, Modifier.fillMaxWidth().testTag("media-title"), style = MaterialTheme.typography.bodyMedium,
+                        fontSize = titleFont, lineHeight = titleLineHeight,
+                        color = DeckStyle.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (subtitle.isNotEmpty()) {
+                        Spacer(Modifier.height(textGap))
+                        Text(subtitle, Modifier.fillMaxWidth().testTag("media-subtitle"),
                             style = MaterialTheme.typography.bodySmall, fontSize = subtitleFont,
                             lineHeight = (subtitleFont.value * 1.35f).sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, color = DeckStyle.SecondaryText)
                     }
                 }
             }
+            Spacer(Modifier.height(infoToControlsGap - titleInset))
             Row(Modifier.fillMaxWidth().height(controlsHeight).testTag("media-controls"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(buttonGap, Alignment.CenterHorizontally)) {
@@ -104,8 +113,19 @@ internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
                     media?.sessionId?.let { onAction(it, "next") }
                 }
             }
-            AdaptiveText(status, Modifier.fillMaxWidth().height(footerHeight).testTag("media-status")
-                .semantics { liveRegion = LiveRegionMode.Polite }, 11.sp, DeckStyle.SecondaryText)
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val shortcutGap = minOf(14.dp, maxHeight * 0.3f)
+                val feedbackHeight = if (notice != null) minOf(noticeHeight, maxHeight * 0.2f) else 0.dp
+                val shortcutHeight = (maxHeight - shortcutGap - feedbackHeight - if (notice != null) 4.dp else 0.dp).coerceAtLeast(0.dp)
+                Column(Modifier.fillMaxSize().padding(top = shortcutGap)) {
+                    WindowsShortcuts(state, onShortcut, Modifier.fillMaxWidth().height(minOf(52.dp, shortcutHeight)))
+                    if (notice != null) {
+                        Spacer(Modifier.height(4.dp))
+                        AdaptiveText(notice, Modifier.fillMaxWidth().height(feedbackHeight).testTag("media-status")
+                            .semantics { liveRegion = LiveRegionMode.Polite }, 11.sp, DeckStyle.SecondaryText)
+                    }
+                }
+            }
         }
     }
 

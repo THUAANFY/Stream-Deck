@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
                         onBrightnessChange = usbClient::changeBrightness,
                         onBrightnessChangeFinished = usbClient::finishBrightnessChange,
                         onMediaAction = usbClient::runMediaAction,
+                        onWindowsShortcut = usbClient::runWindowsShortcut,
                         modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                     )
                 }

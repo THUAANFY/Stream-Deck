@@ -116,8 +116,8 @@ class SystemControlsLiveTest {
         val intermediate = if (initial.playback == "playing") "paused" else "playing"
         android.util.Log.i("UsbDeckLive", "MEDIA_PULSE_READY:${arguments.getString("mediaToken")}")
         compose.waitUntil(15000) { client.state.media?.playback == intermediate }
-        compose.onNodeWithTag("media-status").onChild().assertTextContains(if (intermediate == "paused") "Tạm dừng" else "Đang phát", substring = true)
+        compose.onNodeWithContentDescription(if (intermediate == "paused") "Phát" else "Tạm dừng").assertIsDisplayed()
         compose.waitUntil(15000) { client.state.media?.playback == initial.playback }
-        compose.onNodeWithTag("media-status").onChild().assertTextContains(if (initial.playback == "playing") "Đang phát" else "Tạm dừng", substring = true)
+        compose.onNodeWithContentDescription(if (initial.playback == "playing") "Tạm dừng" else "Phát").assertIsDisplayed()
     }
 }

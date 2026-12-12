@@ -84,6 +84,22 @@ internal fun Modifier.neuMediaFace(pressed: Boolean, enabled: Boolean): Modifier
     }
 }
 
+internal fun Modifier.neuShortcutFace(pressed: Boolean, enabled: Boolean): Modifier = drawWithCache {
+    val radius = minOf(7.dp.toPx(), size.minDimension * 0.16f)
+    val depth = minOf(2.dp.toPx(), size.minDimension * 0.06f)
+    val contrast = if (enabled) 1f else 0.4f
+    onDrawBehind {
+        if (pressed) drawNeuWell(Rect(Offset.Zero, size), radius, depth, NeuStyle.Face)
+        else {
+            drawRoundRect(NeuStyle.Light.copy(alpha = 0.22f * contrast), Offset(-depth, -depth), size, CornerRadius(radius))
+            drawRoundRect(NeuStyle.Dark.copy(alpha = 0.65f * contrast), Offset(depth, depth), size, CornerRadius(radius))
+            drawRoundRect(NeuStyle.Face, cornerRadius = CornerRadius(radius))
+            drawRoundRect(Brush.linearGradient(listOf(NeuStyle.Light.copy(alpha = 0.2f * contrast),
+                NeuStyle.Dark.copy(alpha = 0.45f * contrast))), cornerRadius = CornerRadius(radius), style = Stroke(0.75.dp.toPx()))
+        }
+    }
+}
+
 /** Four short, clipped edge gradients form a recess without stacked blur layers. */
 internal fun DrawScope.drawNeuWell(bounds: Rect, radius: Float, depth: Float, fill: Color = NeuStyle.Well) {
     if (bounds.width <= 0 || bounds.height <= 0) return

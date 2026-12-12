@@ -68,6 +68,12 @@ class OverviewDeviceTest {
         val battery = compose.onNodeWithTag("phone-battery").getUnclippedBoundsInRoot()
         val usb = compose.onNodeWithTag("overview-usb").getUnclippedBoundsInRoot()
         assertTrue(originalCards.getValue("clock-card").bottom < battery.top && battery.bottom < usb.top)
+        val dateBounds = compose.onNodeWithTag("clock-date").getUnclippedBoundsInRoot()
+        assertEquals(dateBounds.left.value, battery.left.value, 0.6f)
+        assertEquals(battery.left.value, usb.left.value, 0.6f)
+        assertTrue((battery.top - originalCards.getValue("clock-card").bottom).value in 12f..16f)
+        assertTrue((usb.top - battery.bottom).value in 6f..8f)
+        assertTrue(usb.bottom < device.bottom - 8.dp)
         val volumeCard = originalCards.getValue("volume-panel")
         val brightnessCard = originalCards.getValue("brightness-panel")
         assertTrue(volumeCard.right < brightnessCard.left)
@@ -126,11 +132,16 @@ class OverviewDeviceTest {
             }
         }
         compose.onNodeWithText("Thứ Sáu · 11/12/2026", useUnmergedTree = true).assertIsDisplayed()
+        val lateHour = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("23:59", useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lateHour) }
+        assertEquals(DeckFonts.Heading, lateHour.single().layoutInput.style.fontFamily)
+        assertFalse(lateHour.single().hasVisualOverflow)
         compose.runOnIdle { now.value = now.value.plusMinutes(1) }
         compose.onNodeWithText("Thứ Bảy · 12/12/2026", useUnmergedTree = true).assertIsDisplayed()
         val hour = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText("00:00", useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(hour) }
-        assertEquals(DeckFonts.Content, hour.single().layoutInput.style.fontFamily)
+        assertEquals(DeckFonts.Heading, hour.single().layoutInput.style.fontFamily)
+        assertFalse(hour.single().hasVisualOverflow)
         val date = mutableListOf<TextLayoutResult>()
         compose.onNodeWithTag("clock-date").onChild().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(date) }
         assertEquals(DeckFonts.Content, date.single().layoutInput.style.fontFamily)
@@ -139,7 +150,11 @@ class OverviewDeviceTest {
         val timeBounds = compose.onNodeWithText("00:00", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val dateBounds = compose.onNodeWithTag("clock-date").getUnclippedBoundsInRoot()
         assertEquals(timeBounds.left.value, dateBounds.left.value, 0.6f)
-        assertTrue(timeBounds.bottom <= dateBounds.top)
+        assertTrue(dateBounds.bottom < timeBounds.top)
+        val accent = compose.onNodeWithTag("clock-accent").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(2f, (accent.right - accent.left).value, 0.5f)
+        assertTrue((accent.bottom - accent.top).value in 28f..36f)
+        assertTrue(accent.left < timeBounds.left && accent.top >= dateBounds.bottom)
     }
 
     @Test fun bothPagesUseSharedGreenPaletteAndQuickControlsRetainTheirFonts() {

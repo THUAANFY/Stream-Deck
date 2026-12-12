@@ -161,6 +161,34 @@ API tham khảo: [WMI brightness](https://learn.microsoft.com/en-us/windows/win3
 
 ## Điều khiển ô Media
 
+### Phím tắt Windows bên dưới Media
+
+Hàng nút cố định theo thứ tự: **Tab trước** (Ctrl + Shift + Tab), **Tab kế** (Ctrl + Tab),
+**Đổi cửa sổ** (Alt + Tab), **Task View** (Win + Tab), **Hiện desktop** (Win + D).
+Chọn cửa sổ đích trên Windows trước khi bấm ở điện thoại. USB Deck gửi phím tới cửa sổ đang có tiêu điểm,
+không đưa app desktop của USB Deck lên trước. Alt được nhả sau một lần đổi cửa sổ.
+
+Hàng phím tắt hoạt động ngay cả khi chưa có phiên Media. Mất USB thì cả hàng bị khóa và giữ vị trí.
+Mỗi nút khóa riêng trong lúc chờ kết quả; lỗi hoặc quá 8 giây sẽ mở lại nút và hiện thông báo ngắn.
+Giao thức chỉ nhận ID cố định, không nhận tổ hợp phím tùy ý từ Android:
+
+```json
+{"type":"windows_shortcut","actionId":"task_view","requestId":"..."}
+{"type":"result","requestId":"...","ok":true}
+```
+
+Các ID còn lại là `tab_previous`, `tab_next`, `switch_window`, `show_desktop`.
+Windows ánh xạ ID và dùng lại helper `SendInput` hiện có, gửi đủ sự kiện nhấn/nhả.
+Nếu cửa sổ đích chạy quyền quản trị hoặc đang giữ phím bổ trợ trên bàn phím vật lý, Windows/helper có thể từ chối;
+thông báo được trả về điện thoại để thử lại.
+
+Kiểm tra cập nhật này: 40 kiểm tra desktop, typecheck/build desktop và helper, Android `assembleDebug` đạt;
+6 kiểm tra UI/client trên Samsung đạt. Lượt kiểm tra USB thật đã bấm cả 5 nút từ Samsung:
+Chrome đổi đúng giữa hai tab thử, Alt + Tab chuyển sang Notepad và nhả Alt,
+Win + Tab mở **Task View**, Win + D hiện desktop; đã khôi phục các cửa sổ sau khi thử.
+
+### Điều khiển phiên phát
+
 Ô Media giữ vùng tiêu đề tối đa 2 dòng, dòng phụ 1 dòng và ba nút ở bên phải. Nút giữa hiện Pause khi Windows đang phát và Play khi tạm dừng; giao diện chỉ đổi theo trạng thái thật. Vùng nút và chiều cao khối được giữ khi đổi nội dung, chờ phản hồi, lỗi hoặc không có phiên. Nút bị khóa riêng trong lúc chờ, khi mất USB hoặc khi ứng dụng phát không hỗ trợ thao tác đó.
 
 ```json

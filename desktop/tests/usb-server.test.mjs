@@ -14,9 +14,16 @@ async function waitFor(predicate, timeout = 2000) {
   }
 }
 
-async function start(t, launch = async () => {}, volume, actions, system) {
+async function start(t, launch = async () => {}, volume, actions, system, shortcuts) {
   const statuses = []
-  const server = startUsbServer((status) => statuses.push(status), launch, volume, actions, system)
+  const server = startUsbServer(
+    (status) => statuses.push(status),
+    launch,
+    volume,
+    actions,
+    system,
+    shortcuts
+  )
   t.after(() => server.close())
   await waitFor(() => statuses.length > 0)
   assert.equal(statuses.at(-1).state, 'waiting')
@@ -635,4 +642,54 @@ test('media controls preserve the displayed session, validate actions, refresh e
   }
   onMedia(current)
   assert.equal((await until((m) => m.type === 'media_state')).hasSession, false)
+})
+
+test('overview shortcut requests preserve IDs, reject untrusted IDs and prevent concurrent duplicate actions', async (t) => {
+  const calls = []
+  let complete
+  await start(t, undefined, undefined, undefined, undefined, {
+    run: async (id) => {
+      calls.push(id)
+      if (id === 'tab_next')
+        await new Promise((resolve) => {
+          complete = resolve
+        })
+      else throw new Error('Windows từ chối gửi phím')
+    }
+  })
+  const { socket, receive } = await connect(t)
+  const send = (actionId, requestId) =>
+    socket.send(
+      JSON.stringify({
+        type: 'windows_shortcut',
+        actionId,
+        requestId,
+        key: 'Delete',
+        modifiers: ['Ctrl', 'Alt'],
+        program: 'cmd.exe'
+      })
+    )
+  for (const id of ['__proto__', 'missing', 42, null]) {
+    send(id, 'invalid')
+    assert.equal((await receive()).ok, false)
+  }
+  assert.deepEqual(calls, [])
+  send('tab_next', 'first')
+  await waitFor(() => calls.length === 1)
+  send('tab_next', 'duplicate')
+  assert.equal((await receive()).requestId, 'duplicate')
+  assert.equal(calls.length, 1)
+  complete()
+  assert.deepEqual(await receive(), { type: 'result', requestId: 'first', ok: true })
+  send('show_desktop', 'failure')
+  assert.deepEqual(await receive(), {
+    type: 'result',
+    requestId: 'failure',
+    ok: false,
+    error: 'Windows từ chối gửi phím'
+  })
+  send('tab_next', 'retry')
+  await waitFor(() => calls.length === 3)
+  complete()
+  assert.deepEqual(await receive(), { type: 'result', requestId: 'retry', ok: true })
 })

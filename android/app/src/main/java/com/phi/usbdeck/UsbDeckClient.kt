@@ -69,6 +69,8 @@ data class UsbUiState(
     val mediaError: String? = null,
     val mediaMessage: String? = null,
     val pendingMediaControls: Set<String> = emptySet(),
+    val pendingShortcutIds: Set<String> = emptySet(),
+    val shortcutMessage: String? = null,
     val buttons: List<QuickButton> = emptyList(),
     val pendingButtonIds: Set<String> = emptySet(),
     val actionMessage: String? = null,
@@ -133,6 +135,8 @@ class UsbDeckClient {
     private val actionRequests = mutableMapOf<String, ActionRequest>()
     private data class MediaRequest(val control: String, val sessionId: String, val timer: Runnable)
     private val mediaRequests = mutableMapOf<String, MediaRequest>()
+    private data class ShortcutRequest(val actionId: String, val timer: Runnable)
+    private val shortcutRequests = mutableMapOf<String, ShortcutRequest>()
 
     fun connect() {
         if (disposed || !state.canConnect) return
@@ -437,6 +441,28 @@ class UsbDeckClient {
         lastBrightnessSendAt = 0L
     }
 
+    fun runWindowsShortcut(actionId: String) {
+        if (disposed || state.connection != UsbConnectionState.CONNECTED ||
+            WindowsShortcut.entries.none { it.actionId == actionId } || actionId in state.pendingShortcutIds) return
+        val id = UUID.randomUUID().toString()
+        val timer = Runnable { finishShortcut(id, false, "Quá thời gian chờ phím tắt. Hãy thử lại.") }
+        shortcutRequests[id] = ShortcutRequest(actionId, timer)
+        state = state.copy(pendingShortcutIds = state.pendingShortcutIds + actionId, shortcutMessage = null)
+        val payload = JSONObject().put("type", "windows_shortcut").put("requestId", id).put("actionId", actionId)
+        if (socket?.send(payload.toString()) != true) {
+            endConnection("Không gửi được phím tắt. Hãy kết nối USB lại.")
+            return
+        }
+        handler.postDelayed(timer, 8000)
+    }
+
+    private fun finishShortcut(id: String, ok: Boolean, error: String?) {
+        val request = shortcutRequests.remove(id) ?: return
+        handler.removeCallbacks(request.timer)
+        state = state.copy(pendingShortcutIds = state.pendingShortcutIds - request.actionId,
+            shortcutMessage = if (ok) null else error ?: "Không gửi được phím tắt Windows.")
+    }
+
     fun runMediaAction(expectedSessionId: String, action: String) {
         if (disposed || state.connection != UsbConnectionState.CONNECTED) return
         val control = mediaControlKey(action)
@@ -593,6 +619,10 @@ class UsbDeckClient {
                     finishAction(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
                 }
+                if (shortcutRequests.containsKey(requestId)) {
+                    finishShortcut(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
                 if (volumeRequests.containsKey(requestId)) {
                     finishVolumeRequest(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
@@ -621,6 +651,8 @@ class UsbDeckClient {
     }
 
     private fun clearTimers() {
+        shortcutRequests.values.forEach { handler.removeCallbacks(it.timer) }
+        shortcutRequests.clear()
         actionRequests.values.forEach { handler.removeCallbacks(it.timer) }
         actionRequests.clear()
         clearVolumeWork()
@@ -636,6 +668,7 @@ class UsbDeckClient {
     private fun endConnection(message: String) {
         ++generation
         val mediaInterrupted = mediaRequests.isNotEmpty()
+        val shortcutInterrupted = shortcutRequests.isNotEmpty()
         clearTimers()
         socket?.cancel()
         socket = null
@@ -643,6 +676,7 @@ class UsbDeckClient {
             connection = UsbConnectionState.LOST, message = message, volume = state.volume,
             brightness = state.brightness, media = state.media,
             mediaMessage = if (mediaInterrupted) "Mất USB khi chờ media. Hãy thử lại." else state.mediaMessage,
+            shortcutMessage = if (shortcutInterrupted) "Mất USB khi chờ phím tắt. Hãy thử lại." else state.shortcutMessage,
             buttons = state.buttons,
             buttonFeedback = state.buttonFeedback + state.pendingButtonIds.associateWith { ButtonFeedback(false, "Mất kết nối khi chờ kết quả") },
             actionMessage = if (state.pendingButtonIds.isNotEmpty()) "Mất kết nối khi chờ kết quả. Kiểm tra Windows trước khi thử lại." else state.actionMessage

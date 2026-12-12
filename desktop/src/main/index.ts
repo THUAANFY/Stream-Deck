@@ -13,6 +13,7 @@ import { registerButtonIpc } from './button-ipc'
 import { IconStore } from './icon-store'
 import { createThumbnail } from './native-images'
 import { openApplicationShortcut } from './windows-actions'
+import { createOverviewShortcuts } from './overview-shortcuts'
 
 let usbStatus: UsbStatus = { state: 'waiting' }
 let usbServer: ReturnType<typeof startUsbServer> | undefined
@@ -115,7 +116,8 @@ if (primaryInstance)
       undefined,
       volumeService,
       actions,
-      systemService
+      systemService,
+      createOverviewShortcuts((key, modifiers) => volumeService!.sendShortcut(key, modifiers))
     )
 
     createWindow()
