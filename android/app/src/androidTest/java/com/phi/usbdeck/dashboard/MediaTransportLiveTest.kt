@@ -20,6 +20,32 @@ import org.junit.runner.RunWith
 class MediaTransportLiveTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun mediaTitleChangesWithoutReconnectKeepControlRowsFixed() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("liveUsb") == "true" && args.getString("liveMetadata") == "true")
+        lateinit var client: UsbDeckClient
+        compose.runOnIdle {
+            val field = MainActivity::class.java.getDeclaredField("usbClient").apply { isAccessible = true }
+            client = field.get(compose.activity) as UsbDeckClient
+        }
+        compose.onNodeWithTag("connect-usb").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitUntil(12000) { client.state.connection == UsbConnectionState.CONNECTED &&
+            client.state.media?.status == "ready" && client.state.media?.title?.isNotBlank() == true }
+        val title = client.state.media!!.title
+        val controls = compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot()
+        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
+        assertTrue(controls.bottom < shortcuts.top)
+        android.util.Log.i("UsbDeckLive", "MEDIA_METADATA_READY: $title")
+        compose.waitUntil(180000) { client.state.media?.status == "ready" &&
+            client.state.media?.title?.let { it.isNotBlank() && it != title } == true }
+        val updated = client.state.media!!
+        compose.onNodeWithTag("media-title").assertIsDisplayed().assertTextEquals(updated.title)
+        assertEquals(controls, compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot())
+        assertEquals(shortcuts, compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot())
+        assertNull(client.state.mediaError)
+        android.util.Log.i("UsbDeckLive", "MEDIA_METADATA_UPDATED: ${updated.source}; ${updated.playback}; ${updated.title}")
+    }
+
     @Test fun phonePlayPauseControlsTheDisplayedSessionAndUnsupportedSkipButtonsStayDisabled() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("liveUsb") == "true")
         lateinit var client: UsbDeckClient
@@ -40,7 +66,10 @@ class MediaTransportLiveTest {
         if (!initial.canPrevious) compose.onNodeWithTag("media-previous").assertIsNotEnabled()
         try {
             val started = SystemClock.elapsedRealtime()
-            compose.onNodeWithTag("media-play-pause").performSemanticsAction(SemanticsActions.OnClick) { it() }
+            // Use the real pointer path: a successful semantic callback alone cannot detect overlap.
+            compose.onNodeWithTag("media-play-pause").assertIsDisplayed().performTouchInput { click() }
+            compose.onNodeWithContentDescription(if (target == "paused") "Phát" else "Tạm dừng").assertIsDisplayed()
+            android.util.Log.i("UsbDeckLive", "MEDIA_ICON_IMMEDIATE: $action=${SystemClock.elapsedRealtime() - started}ms")
             compose.waitUntil(12000) { client.state.media?.playback == target && "play_pause" !in client.state.pendingMediaControls }
             val elapsed = SystemClock.elapsedRealtime() - started
             android.util.Log.i("UsbDeckLive", "MEDIA_LATENCY: $action=${elapsed}ms")

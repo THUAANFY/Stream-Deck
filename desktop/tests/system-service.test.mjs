@@ -145,14 +145,23 @@ test(
   async () => {
     const service = new SystemService(helper)
     try {
+      service.watch(true)
       const brightness = await service.getBrightness()
       assert.equal(typeof brightness.supported, 'boolean')
       assert.ok(!brightness.supported || (brightness.level >= 0 && brightness.level <= 100))
-      const media = await service.getMedia()
+      let media = await service.getMedia()
+      const deadline = Date.now() + 6000
+      while (media.status === 'loading' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        media = await service.getMedia()
+      }
+      assert.notEqual(media.status, 'loading', 'native media initialization must finish')
       assert.equal(typeof media.hasSession, 'boolean')
       assert.equal(typeof media.title, 'string')
       assert.equal(typeof media.canPlay, 'boolean')
       assert.ok(!media.hasSession || typeof media.sessionId === 'string')
+      // Cross the periodic reconciliation boundary, rather than reading the same cached packet.
+      await new Promise((resolve) => setTimeout(resolve, 1800))
       const refreshed = await service.getMedia()
       if (media.hasSession && refreshed.hasSession && media.source === refreshed.source)
         assert.equal(refreshed.sessionId, media.sessionId, 'fresh broker snapshots preserve the selected app token')

@@ -67,6 +67,25 @@ function reply(child, state) {
   child.reply({ id: child.commands.at(-1).id, ok: true, state })
 }
 
+test('late media command snapshots cannot roll back newer playback, metadata or session events', async (t) => {
+  const { service, children, states } = setup(t)
+  const child = children.media[0]
+  child.reply({ type: 'media_state', state: { ...media, sequence: 1 } })
+  const command = service.controlMedia('session', 'play')
+  const updated = { ...media, title: 'New title', playback: 'playing', canPlay: false, canPause: true, sequence: 3 }
+  child.reply({ type: 'media_state', state: updated })
+  const current = states.at(-1)[1]
+  reply(child, { ...media, sequence: 2 })
+  assert.deepEqual(await command, current)
+  assert.equal(states.at(-1)[1].title, 'New title')
+  assert.equal(states.at(-1)[1].playback, 'playing')
+  const read = service.getMedia()
+  child.reply({ type: 'media_state', state: { ...updated, sessionId: 'other-session', title: 'Other app', sequence: 4 } })
+  reply(child, updated)
+  assert.equal((await read).sessionId, 'other-session')
+  assert.equal(states.at(-1)[1].title, 'Other app')
+})
+
 test('media timeout restarts only media; brightness reads/writes remain live and old media packets are ignored', async (t) => {
   const { service, children, errors, states } = setup(t)
   const old = children.media[0]

@@ -47,16 +47,33 @@ class MediaClientDeviceTest {
                 assertEquals(1, sent.size)
                 assertEquals("session-a", sent.last().getString("sessionId"))
                 assertEquals("pause", sent.last().getString("action"))
-                receive.invoke(client, stateMessage("session-a", "paused", 2))
-                assertEquals("paused", client.state.media?.playback)
-                assertFalse(client.state.canControlMedia("play"))
+                assertEquals("paused", client.state.displayedMediaPlayback)
+                assertEquals("playing", client.state.media?.playback) // Measured state stays separate.
+                receive.invoke(client, stateMessage("session-a", "playing", 2))
+                assertEquals("paused", client.state.displayedMediaPlayback) // Old snapshot cannot flash the icon back.
                 receive.invoke(client, JSONObject().put("type", "result").put("requestId", sent.last().getString("requestId")).put("ok", true).toString())
+                assertFalse(client.state.canControlMedia("play")) // Dispatch acknowledgement is not confirmation.
+                receive.invoke(client, stateMessage("session-a", "paused", 3))
+                assertEquals("paused", client.state.media?.playback)
+                assertNull(client.state.mediaPlaybackIntent)
                 assertTrue(client.state.canControlMedia("play"))
+                receive.invoke(client, stateMessage("session-a", "playing", 2))
+                assertEquals("paused", client.state.displayedMediaPlayback)
+                client.runMediaAction("session-a", "play")
+                receive.invoke(client, stateMessage("session-a", "playing", 4))
+                assertFalse(client.state.canControlMedia("pause")) // Confirmation can arrive before the result.
+                receive.invoke(client, JSONObject().put("type", "result").put("requestId", sent.last().getString("requestId")).put("ok", true).toString())
+                assertNull(client.state.mediaPlaybackIntent)
+                client.runMediaAction("session-a", "pause")
+                receive.invoke(client, stateMessage("session-a", "paused", 5))
+                receive.invoke(client, JSONObject().put("type", "result").put("requestId", sent.last().getString("requestId")).put("ok", true).toString())
                 client.runMediaAction("session-a", "play")
                 receive.invoke(client, JSONObject().put("type", "result").put("requestId", sent.last().getString("requestId"))
                     .put("ok", false).put("error", "Thao tác thất bại").toString())
                 assertEquals("Thao tác thất bại", client.state.mediaMessage)
-                client.runMediaAction("session-a", "play") // deliberately no reply
+                assertEquals("paused", client.state.displayedMediaPlayback)
+                client.runMediaAction("session-a", "play") // Accepted but publisher never confirms.
+                receive.invoke(client, JSONObject().put("type", "result").put("requestId", sent.last().getString("requestId")).put("ok", true).toString())
             }
             val deadline = SystemClock.uptimeMillis() + 10000
             var waiting = true
@@ -67,11 +84,15 @@ class MediaClientDeviceTest {
             instrumentation.runOnMainSync {
                 assertFalse(waiting)
                 assertTrue(client.state.mediaMessage!!.contains("Quá thời gian"))
+                assertNull(client.state.mediaPlaybackIntent)
+                assertEquals("paused", client.state.displayedMediaPlayback)
                 assertTrue(client.state.canControlMedia("play"))
-                client.runMediaAction("session-a", "previous")
+                client.runMediaAction("session-a", "play")
                 val lateId = sent.last().getString("requestId")
-                receive.invoke(client, stateMessage("session-b", "playing", 3))
+                receive.invoke(client, stateMessage("session-b", "paused", 6))
                 assertTrue(client.state.pendingMediaControls.isEmpty())
+                assertNull(client.state.mediaPlaybackIntent)
+                assertEquals("paused", client.state.displayedMediaPlayback)
                 val message = client.state.mediaMessage
                 receive.invoke(client, """{"type":"result","requestId":"$lateId","ok":false,"error":"Kết quả cũ"}""")
                 assertEquals(message, client.state.mediaMessage)
@@ -82,6 +103,7 @@ class MediaClientDeviceTest {
                 assertEquals("session-b", sent.last().getString("sessionId"))
                 client.disconnectForBackground()
                 assertTrue(client.state.pendingMediaControls.isEmpty())
+                assertNull(client.state.mediaPlaybackIntent)
                 assertFalse(client.state.canControlMedia("next"))
             }
         } finally { instrumentation.runOnMainSync { client.close() } }

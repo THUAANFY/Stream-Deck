@@ -59,7 +59,7 @@ class MediaWidgetDeviceTest {
         val subtitleBounds = compose.onNodeWithTag("media-subtitle").getUnclippedBoundsInRoot()
         assertEquals(titleBounds.left, subtitleBounds.left)
         assertTrue((subtitleBounds.top - titleBounds.bottom).value in 4f..6f)
-        assertTrue((before.getValue("media-controls").top - subtitleBounds.bottom).value in 7f..12f)
+        assertTrue((before.getValue("media-controls").top - subtitleBounds.bottom).value in 13f..22f)
         assertEquals((before.getValue("media-panel").left + 2.dp).value, titleBounds.left.value, 0.5f)
         assertTrue(before.getValue("media-controls").bottom < before.getValue("media-panel").bottom - 8.dp)
         compose.onNodeWithTag("media-status").assertDoesNotExist()
@@ -72,7 +72,8 @@ class MediaWidgetDeviceTest {
         assertEquals(2, layouts.single().lineCount)
         assertTrue(layouts.single().isLineEllipsized(layouts.single().lineCount - 1))
         assertEquals(DeckFonts.Content, layouts.single().layoutInput.style.fontFamily)
-        assertTrue(layouts.single().layoutInput.style.fontSize.value in 16f..18.5f)
+        // This 240dp-high dashboard must fit both control rows after decoration collapses.
+        assertTrue("Title font: ${layouts.single().layoutInput.style.fontSize}", layouts.single().layoutInput.style.fontSize.value in 14f..18.5f)
         compose.onNodeWithContentDescription("Tạm dừng").assertIsEnabled()
         compose.onNodeWithContentDescription("Bài trước").assertIsEnabled()
         compose.onNodeWithContentDescription("Bài tiếp theo").assertIsNotEnabled()
@@ -103,7 +104,7 @@ class MediaWidgetDeviceTest {
         compose.onNodeWithTag("media-next").performClick()
         compose.runOnIdle { assertEquals("session-b" to "next", actions.last()) }
         assertEquals(before.getValue("media-panel"), compose.onNodeWithTag("media-panel").getUnclippedBoundsInRoot())
-        // A one-line title keeps its source adjacent and brings the controls up naturally.
+        // Source stays adjacent to a one-line title while the controls keep their reserved position.
         val shortTitle = compose.onNodeWithTag("media-title").getUnclippedBoundsInRoot()
         val shortSubtitle = compose.onNodeWithTag("media-subtitle").getUnclippedBoundsInRoot()
         assertEquals(shortTitle.left, shortSubtitle.left)
@@ -113,7 +114,7 @@ class MediaWidgetDeviceTest {
             assertEquals(bounds.left, current.left)
             assertEquals(bounds.right, current.right)
             assertEquals(bounds.bottom - bounds.top, current.bottom - current.top)
-            assertTrue(current.top <= bounds.top)
+            assertEquals(bounds.top, current.top)
         }
     }
 

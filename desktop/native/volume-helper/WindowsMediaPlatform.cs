@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Foundation;
@@ -9,30 +10,122 @@ namespace UsbDeck.VolumeHelper
 {
     internal sealed class WindowsMediaPlatform : IMediaPlatform
     {
-        private GlobalSystemMediaTransportControlsSessionManager manager;
         private readonly object gate = new object();
+        private GlobalSystemMediaTransportControlsSessionManager manager;
+        private IAsyncOperation<GlobalSystemMediaTransportControlsSessionManager> pendingOperation;
+        private Task<bool> refresh;
+        private DateTime refreshStarted;
+        private Exception failure;
+        private List<Session> sessions = new List<Session>();
+        private Session current;
+        private DateTime lastNativeEvent;
         private bool disposed;
         public event Action Changed;
+
         public async Task Initialize()
         {
-            var result = await Complete(GlobalSystemMediaTransportControlsSessionManager.RequestAsync()).ConfigureAwait(false);
+            if (!await Reconcile(true).ConfigureAwait(false)) throw new InvalidOperationException("Không khởi tạo được media Windows.", failure);
+        }
+        private void Notify() { var notify = Changed; if (notify != null) notify(); }
+        private void CurrentChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args) { Reconcile(true); }
+        private void SessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args) { Reconcile(true); }
+
+        // Some Windows brokers stop updating an existing session object, even though commands
+        // succeed. Events take the immediate path; use a bounded 250ms reconciliation fallback
+        // when native events are absent. Keep only one outstanding factory operation.
+        private Task<bool> Reconcile(bool force)
+        {
             lock (gate)
             {
-                if (disposed) return;
-                manager = result;
-                manager.CurrentSessionChanged += CurrentChanged; manager.SessionsChanged += SessionsChanged;
+                if (disposed) return Task.FromResult(false);
+                if (refresh != null && !refresh.IsCompleted) return refresh;
+                if (!force && (DateTime.UtcNow - lastNativeEvent < TimeSpan.FromSeconds(1) ||
+                    DateTime.UtcNow - refreshStarted < TimeSpan.FromMilliseconds(200))) return Task.FromResult(failure == null);
+                refreshStarted = DateTime.UtcNow;
+                var completion = new TaskCompletionSource<bool>();
+                refresh = completion.Task;
+                Capture(completion);
+                return completion.Task;
             }
         }
-        private void CurrentChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args) { var notify = Changed; if (notify != null) notify(); }
-        private void SessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args) { var notify = Changed; if (notify != null) notify(); }
-        public IMediaSession Current() { var current = manager.GetCurrentSession(); return current == null ? null : new Session(current); }
-        public IList<IMediaSession> Sessions()
+        private async void Capture(TaskCompletionSource<bool> completion)
         {
-            var result = new List<IMediaSession>();
-            foreach (var session in manager.GetSessions()) result.Add(new Session(session));
-            return result;
+            IAsyncOperation<GlobalSystemMediaTransportControlsSessionManager> operation = null;
+            try
+            {
+                operation = GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+                lock (gate) { if (disposed) { operation.Cancel(); operation.Close(); completion.TrySetResult(false); return; } pendingOperation = operation; }
+                var next = await Complete(operation).ConfigureAwait(false);
+                lock (gate)
+                {
+                    if (disposed) { completion.TrySetResult(false); return; }
+                    var nativeSessions = next.GetSessions().ToList();
+                    var nativeCurrent = next.GetCurrentSession();
+                    var counts = nativeSessions.GroupBy(value => value.SourceAppUserModelId).ToDictionary(group => group.Key, group => group.Count());
+                    var updated = new List<Session>();
+                    foreach (var native in nativeSessions)
+                    {
+                        string source = native.SourceAppUserModelId;
+                        // Match exact objects first. Rebind a unique raw application identity to
+                        // fresh snapshots without changing the opaque UI token on every refresh.
+                        var existing = sessions.FirstOrDefault(item => item.Active && Object.ReferenceEquals(item.Value, native));
+                        if (existing == null && counts[source] == 1)
+                        {
+                            var matches = sessions.Where(item => item.Active && item.Source == source).ToList();
+                            if (matches.Count == 1) existing = matches[0];
+                        }
+                        if (existing == null) existing = new Session(this, source, native);
+                        else existing.Rebind(native);
+                        updated.Add(existing);
+                    }
+                    foreach (var previous in sessions) if (!updated.Contains(previous)) previous.Invalidate();
+                    current = updated.FirstOrDefault(item => Object.ReferenceEquals(item.Value, nativeCurrent));
+                    if (current == null && nativeCurrent != null && counts.ContainsKey(nativeCurrent.SourceAppUserModelId) && counts[nativeCurrent.SourceAppUserModelId] == 1)
+                        current = updated.FirstOrDefault(item => item.Source == nativeCurrent.SourceAppUserModelId);
+                    sessions = updated;
+                    if (manager != null) { manager.CurrentSessionChanged -= CurrentChanged; manager.SessionsChanged -= SessionsChanged; }
+                    manager = next;
+                    manager.CurrentSessionChanged += CurrentChanged; manager.SessionsChanged += SessionsChanged;
+                    failure = null;
+                }
+                Notify();
+                completion.TrySetResult(true);
+            }
+            catch (Exception error)
+            {
+                lock (gate) { if (!disposed) failure = error.GetBaseException(); }
+                Console.Error.WriteLine("[media reconcile] " + error.GetBaseException().GetType().Name);
+                if (!disposed) Notify();
+                completion.TrySetResult(false);
+            }
+            finally { lock (gate) { if (Object.ReferenceEquals(pendingOperation, operation)) pendingOperation = null; } }
         }
-        // Keep each operation alive until completion, including a slow initial RequestAsync.
+        public IMediaSession Current()
+        {
+            Reconcile(false);
+            bool timedOut = false;
+            lock (gate)
+            {
+                if (refresh != null && !refresh.IsCompleted && DateTime.UtcNow - refreshStarted > TimeSpan.FromSeconds(3) && failure == null)
+                { failure = new TimeoutException("Media snapshot timeout"); timedOut = true; }
+            }
+            if (timedOut) Notify();
+            lock (gate) { Check(); return current; }
+        }
+        public IList<IMediaSession> Sessions() { lock (gate) { Check(); return sessions.Cast<IMediaSession>().ToList(); } }
+        private void Check()
+        {
+            if (disposed) throw new ObjectDisposedException("WindowsMediaPlatform");
+            if (failure != null) throw new InvalidOperationException("Không đọc được snapshot media Windows.", failure);
+        }
+        private async Task Fresh(int timeout)
+        {
+            var pending = Reconcile(true);
+            if (await Task.WhenAny(pending, Task.Delay(timeout)).ConfigureAwait(false) != pending) throw new TimeoutException("Windows media snapshot timeout");
+            if (!await pending.ConfigureAwait(false)) { lock (gate) { Check(); } throw new InvalidOperationException("Không đọc được media Windows."); }
+        }
+        private void RequestRefresh() { Reconcile(true); } // Capture observes errors and owns the pending operation.
+
         private static Task<T> Complete<T>(IAsyncOperation<T> operation, int timeoutMs = 0)
         {
             var completion = new TaskCompletionSource<T>();
@@ -49,44 +142,110 @@ namespace UsbDeck.VolumeHelper
             };
             return completion.Task;
         }
+
         private sealed class Session : IMediaSession
         {
-            private readonly GlobalSystemMediaTransportControlsSession value;
+            private readonly WindowsMediaPlatform owner;
+            public GlobalSystemMediaTransportControlsSession Value;
             private bool listening;
-            public Session(GlobalSystemMediaTransportControlsSession value) { this.value = value; }
-            public object Identity { get { return value; } }
-            public string Source { get { return value.SourceAppUserModelId; } }
+            private long version;
+            public bool Active = true;
+            public Session(WindowsMediaPlatform owner, string source, GlobalSystemMediaTransportControlsSession value) { this.owner = owner; Source = source; Value = value; }
+            public object Identity { get { return this; } }
+            public string Source { get; private set; }
             public event Action MetadataChanged;
             public event Action PlaybackChanged;
+            public void Rebind(GlobalSystemMediaTransportControlsSession next)
+            {
+                if (Object.ReferenceEquals(Value, next)) return;
+                bool enabled = listening; Listen(false); Value = next; Listen(enabled);
+            }
+            public void Invalidate() { Listen(false); Active = false; ++version; }
+            private GlobalSystemMediaTransportControlsSession Target()
+            {
+                owner.Check();
+                if (!Active) throw new InvalidOperationException("Phiên media đã đổi. Hãy thử lại.");
+                return Value;
+            }
             public MediaPlayback Playback()
             {
-                var info = value.GetPlaybackInfo(); var state = info.PlaybackStatus;
-                return new MediaPlayback {
-                    Status = state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing ? "playing"
-                        : state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused ? "paused"
-                        : state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ? "closed"
-                        : state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped ? "stopped" : "unknown",
-                    Play = info.Controls.IsPlayEnabled, Pause = info.Controls.IsPauseEnabled,
-                    Previous = info.Controls.IsPreviousEnabled, Next = info.Controls.IsNextEnabled
-                };
+                lock (owner.gate)
+                {
+                    var info = Target().GetPlaybackInfo(); var state = info.PlaybackStatus;
+                    return new MediaPlayback {
+                        Status = state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing ? "playing"
+                            : state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused ? "paused"
+                            : state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ? "closed"
+                            : state == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped ? "stopped" : "unknown",
+                        Play = info.Controls.IsPlayEnabled, Pause = info.Controls.IsPauseEnabled,
+                        Previous = info.Controls.IsPreviousEnabled, Next = info.Controls.IsNextEnabled
+                    };
+                }
             }
             public async Task<MediaMetadata> Metadata()
             {
-                var metadata = await Complete(value.TryGetMediaPropertiesAsync(), 4000).ConfigureAwait(false);
-                return new MediaMetadata { Title = metadata.Title,
-                    Artist = String.IsNullOrWhiteSpace(metadata.Artist) ? metadata.AlbumArtist : metadata.Artist };
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    GlobalSystemMediaTransportControlsSession target; long observed;
+                    lock (owner.gate) { target = Target(); observed = version; }
+                    var metadata = await Complete(target.TryGetMediaPropertiesAsync(), 4000).ConfigureAwait(false);
+                    lock (owner.gate)
+                    {
+                        if (!Active) throw new InvalidOperationException("Phiên media đã đổi.");
+                        if (observed != version) continue; // Late metadata from an older content event is not published.
+                        return new MediaMetadata { Title = metadata.Title,
+                            Artist = String.IsNullOrWhiteSpace(metadata.Artist) ? metadata.AlbumArtist : metadata.Artist };
+                    }
+                }
+                throw new InvalidOperationException("Media đang thay đổi. Hãy thử lại.");
             }
-            public Task<bool> Control(string action)
-            { return Complete(action == "play" ? value.TryPlayAsync() : action == "pause" ? value.TryPauseAsync()
-                : action == "previous" ? value.TrySkipPreviousAsync() : value.TrySkipNextAsync(), 4000); }
-            private void Properties(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args) { var notify = MetadataChanged; if (notify != null) notify(); }
-            private void PlaybackInfo(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args) { var notify = PlaybackChanged; if (notify != null) notify(); }
+            public async Task<bool> Control(string action)
+            {
+                await owner.Fresh(1000).ConfigureAwait(false);
+                GlobalSystemMediaTransportControlsSession target;
+                lock (owner.gate)
+                {
+                    target = Target();
+                    if (!Object.ReferenceEquals(MediaWatcher.ChooseSession(owner.current, owner.sessions.Cast<IMediaSession>().ToList()), this))
+                        throw new InvalidOperationException("Phiên media đã đổi. Hãy thử lại.");
+                    var info = Playback();
+                    bool supported = action == "play" ? info.Play : action == "pause" ? info.Pause : action == "previous" ? info.Previous : action == "next" && info.Next;
+                    if (!supported) throw new InvalidOperationException("Phiên media không hỗ trợ thao tác này.");
+                }
+                bool accepted = await Complete(action == "play" ? target.TryPlayAsync() : action == "pause" ? target.TryPauseAsync()
+                    : action == "previous" ? target.TrySkipPreviousAsync() : target.TrySkipNextAsync(), 2000).ConfigureAwait(false);
+                // Dispatch acknowledgement must not wait for metadata or the publisher transition.
+                if (accepted) owner.RequestRefresh();
+                return accepted;
+            }
+            private void Properties(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
+            {
+                lock (owner.gate) {
+                    if (!Object.ReferenceEquals(sender, Value) || !Active) return;
+                    ++version; owner.lastNativeEvent = DateTime.UtcNow;
+                }
+                MediaWatcher.Trace("native metadata event source=" + Source);
+                var notify = MetadataChanged; if (notify != null) notify();
+                owner.Reconcile(true);
+            }
+            private void PlaybackInfo(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
+            {
+                lock (owner.gate) {
+                    if (!Object.ReferenceEquals(sender, Value) || !Active) return;
+                    owner.lastNativeEvent = DateTime.UtcNow;
+                }
+                MediaWatcher.Trace("native playback event source=" + Source);
+                var notify = PlaybackChanged; if (notify != null) notify();
+                owner.Reconcile(true);
+            }
             public void Listen(bool enabled)
             {
-                if (enabled == listening) return;
-                listening = enabled;
-                if (enabled) { value.MediaPropertiesChanged += Properties; value.PlaybackInfoChanged += PlaybackInfo; }
-                else { value.MediaPropertiesChanged -= Properties; value.PlaybackInfoChanged -= PlaybackInfo; }
+                lock (owner.gate)
+                {
+                    if (enabled == listening) return; listening = enabled;
+                    if (enabled) { Value.MediaPropertiesChanged += Properties; Value.PlaybackInfoChanged += PlaybackInfo; }
+                    else { Value.MediaPropertiesChanged -= Properties; Value.PlaybackInfoChanged -= PlaybackInfo; }
+                }
             }
         }
         public void Dispose()
@@ -94,9 +253,10 @@ namespace UsbDeck.VolumeHelper
             lock (gate)
             {
                 disposed = true;
-                if (manager == null) return;
-                manager.CurrentSessionChanged -= CurrentChanged; manager.SessionsChanged -= SessionsChanged;
-                manager = null;
+                foreach (var session in sessions) session.Invalidate();
+                if (manager != null) { manager.CurrentSessionChanged -= CurrentChanged; manager.SessionsChanged -= SessionsChanged; manager = null; }
+                if (pendingOperation != null) { try { pendingOperation.Cancel(); pendingOperation.Close(); } catch { } pendingOperation = null; }
+                sessions.Clear(); current = null;
             }
         }
     }

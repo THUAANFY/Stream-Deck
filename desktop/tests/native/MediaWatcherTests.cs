@@ -28,11 +28,11 @@ namespace UsbDeck.VolumeHelper
         public string Source { get; set; }
         public MediaPlayback Info = new MediaPlayback { Status = "paused", Play = true, Pause = true, Previous = true };
         public TaskCompletionSource<MediaMetadata> Data = new TaskCompletionSource<MediaMetadata>();
-        public int Calls, Listeners;
+        public int Calls, Listeners, MetadataCalls;
         public event Action MetadataChanged;
         public event Action PlaybackChanged;
         public MediaPlayback Playback() { return Info; }
-        public Task<MediaMetadata> Metadata() { return Data.Task; }
+        public Task<MediaMetadata> Metadata() { MetadataCalls++; return Data.Task; }
         public Task<bool> Control(string action) { Calls++; Info.Status = action == "play" ? "playing" : action == "pause" ? "paused" : Info.Status; NotifyPlayback(); return Task.FromResult(true); }
         public void Listen(bool enabled) { Listeners += enabled ? 1 : -1; }
         public void NotifyMetadata() { if (MetadataChanged != null) MetadataChanged(); }
@@ -73,6 +73,18 @@ class MediaWatcherTests
             Thread.Sleep(100);
             Check(watcher.Read().title == "Only title", "late old metadata ignored");
             Check(b.Listeners == 0 && a.Listeners == 1, "listeners follow selected session");
+            var oldRead = new TaskCompletionSource<MediaMetadata>();
+            int reads = a.MetadataCalls;
+            a.Data = oldRead; a.NotifyMetadata();
+            Wait(() => a.MetadataCalls > reads, "old metadata read has started");
+            a.Info.Status = "paused"; b.Info.Status = "paused"; a.NotifyPlayback();
+            Wait(() => watcher.Read().playback == "paused", "playback event must not wait for slow metadata", 500);
+            a.Data = new TaskCompletionSource<MediaMetadata>(); a.NotifyMetadata();
+            a.Data.SetResult(new MediaMetadata { Title = "Newest title", Artist = "" });
+            Wait(() => watcher.Read().title == "Newest title", "new content must overtake an older pending read", 500);
+            oldRead.SetResult(new MediaMetadata { Title = "Late old title", Artist = "" });
+            Thread.Sleep(100);
+            Check(watcher.Read().title == "Newest title", "late same-session metadata cannot roll back title");
             a.Info.Status = "paused"; b.Info.Status = "paused"; a.NotifyPlayback();
             Wait(() => watcher.Read().playback == "paused", "external pause updates");
             Check(watcher.Read().sessionId == token, "token survives pause");

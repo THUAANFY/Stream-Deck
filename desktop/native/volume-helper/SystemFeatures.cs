@@ -11,13 +11,15 @@ namespace UsbDeck.VolumeHelper
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8192 };
         private static readonly object output = new object();
         private static string lastMedia;
+        private static long lastMediaSequence = -1;
         private static void Write(object value) { lock (output) { Console.WriteLine(Json.Serialize(value)); } }
         private static void PublishMedia(MediaState state)
         {
             lock (output)
             {
                 string snapshot = Json.Serialize(state);
-                if (snapshot == lastMedia) return;
+                if (state.sequence <= lastMediaSequence || snapshot == lastMedia) return;
+                lastMediaSequence = state.sequence;
                 lastMedia = snapshot;
                 Console.WriteLine(Json.Serialize(new { type = "media_state", state = state }));
             }

@@ -130,6 +130,7 @@ class FeaturePipe<T> {
   >()
   private nextId = 0
   private revision = 0
+  private nativeMediaSnapshot?: { sequence: number; state: T }
   private watching = false
   private closed = false
   private failure?: string
@@ -168,6 +169,7 @@ class FeaturePipe<T> {
     if (this.closed) return
     this.restartTimer = undefined
     this.failure = undefined
+    this.nativeMediaSnapshot = undefined
     const token = ++this.generation
     try {
       const child = (this.child = this.launch(this.path, this.kind))
@@ -241,9 +243,23 @@ class FeaturePipe<T> {
         return
       }
       if (!pending && message.type !== `${this.kind}_state`) return
-      const state = this.parse(message.state, ++this.revision)
+      const sequence = this.kind === 'media'
+        ? (message.state as Record<string, unknown> | undefined)?.sequence
+        : undefined
+      if (sequence !== undefined && (!Number.isSafeInteger(sequence) || (sequence as number) < 0))
+        throw new Error('Invalid native media sequence')
+      const parsed = this.parse(message.state, this.revision + 1)
+      // A command reply may be written after a newer event packet. Never give the old snapshot
+      // a new transport revision; resolve its request with the latest measured state instead.
+      const late = typeof sequence === 'number' && this.nativeMediaSnapshot !== undefined &&
+        sequence <= this.nativeMediaSnapshot.sequence
+      const state = late ? this.nativeMediaSnapshot!.state : parsed
       this.retries = 0
-      this.publish(state)
+      if (!late) {
+        ++this.revision
+        if (typeof sequence === 'number') this.nativeMediaSnapshot = { sequence, state }
+        this.publish(state)
+      }
       if (pending) {
         clearTimeout(pending.timer)
         this.pending.delete(id!)

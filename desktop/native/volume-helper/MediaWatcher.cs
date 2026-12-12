@@ -21,6 +21,7 @@ namespace UsbDeck.VolumeHelper
         public bool canPause { get; set; }
         public bool canPrevious { get; set; }
         public bool canNext { get; set; }
+        public long sequence { get; set; }
         public MediaState Copy() { return (MediaState)MemberwiseClone(); }
     }
     internal sealed class MediaPlayback { public string Status; public bool Play, Pause, Previous, Next; }
@@ -55,6 +56,7 @@ namespace UsbDeck.VolumeHelper
         private volatile MediaState snapshot = Empty("loading");
         private volatile bool disposed;
         private bool watching, initialized, initializing, metadataPending, metadataDirty;
+        private int metadataInFlight;
         private DateTime initStarted, retryAt, metadataStarted;
         private IMediaSession session;
         private long generation, metadataVersion;
@@ -69,10 +71,14 @@ namespace UsbDeck.VolumeHelper
             platform.Changed += SessionsChanged;
             worker = new Thread(Loop) { IsBackground = true, Name = "USB Deck Media" };
             worker.SetApartmentState(ApartmentState.MTA); worker.Start();
-            tick = new Timer(_ => Post(Pulse), null, 1000, 1000);
+            tick = new Timer(_ => Post(Pulse), null, 250, 250);
             Post(Initialize);
         }
         private static void Log(string stage, string detail) { Console.Error.WriteLine("[media " + stage + "] " + detail); }
+        internal static void Trace(string detail) {
+            if (Environment.GetEnvironmentVariable("USB_DECK_MEDIA_TRACE") == "1")
+                Console.Error.WriteLine("[media timing] " + DateTime.UtcNow.ToString("O") + " " + detail);
+        }
         private void Post(Action action) { if (!disposed) { try { work.Add(action); } catch (InvalidOperationException) { } } }
         private void Loop()
         {
@@ -89,6 +95,15 @@ namespace UsbDeck.VolumeHelper
         private void Store(MediaState state)
         {
             if (disposed) return;
+            var previous = snapshot;
+            if (previous.status == state.status && previous.hasSession == state.hasSession &&
+                previous.sessionId == state.sessionId && previous.title == state.title && previous.artist == state.artist &&
+                previous.source == state.source && previous.playback == state.playback && previous.error == state.error &&
+                previous.canPlay == state.canPlay && previous.canPause == state.canPause &&
+                previous.canPrevious == state.canPrevious && previous.canNext == state.canNext) return;
+            state.sequence = previous.sequence + 1;
+            if (snapshot.playback != state.playback || snapshot.title != state.title || snapshot.sessionId != state.sessionId)
+                Trace("publish playback=" + state.playback + " titleLength=" + state.title.Length + " session=" + state.sessionId);
             snapshot = state;
             if (watching) publish(state.Copy());
         }
@@ -131,17 +146,24 @@ namespace UsbDeck.VolumeHelper
                 metadataPending = false; ++metadataVersion; retryAt = DateTime.UtcNow.AddSeconds(5);
                 Report("metadata", new TimeoutException());
             }
-            // Reconcile playback if a provider misses an event; never recreate the manager here.
+            // Let the platform reconcile stale broker snapshots when a provider misses events.
             Refresh(snapshot.status == "error" && !metadataPending && DateTime.UtcNow >= retryAt);
         }
         private void SessionsChanged() { Post(() => Refresh(true)); }
         private void PlaybackChanged() { Post(() => Refresh(false)); }
-        private void MetadataChanged() { Post(() => { metadataDirty = true; Refresh(true); }); }
+        private void MetadataChanged() { Post(() => {
+            // A new content event supersedes the old read immediately, without waiting for it.
+            ++metadataVersion; metadataPending = false; metadataDirty = true; Refresh(true);
+        }); }
         private static bool Same(IMediaSession a, IMediaSession b) { return a == null ? b == null : b != null && Object.Equals(a.Identity, b.Identity); }
         private IMediaSession Select()
         {
             var current = platform.Current(); var sessions = platform.Sessions();
             if (sessionCount != sessions.Count) { sessionCount = sessions.Count; Log("sessions", "count=" + sessionCount); }
+            return ChooseSession(current, sessions);
+        }
+        internal static IMediaSession ChooseSession(IMediaSession current, IList<IMediaSession> sessions)
+        {
             IMediaSession playing = null, fallback = null;
             int readable = 0;
             Exception unreadable = null;
@@ -203,14 +225,20 @@ namespace UsbDeck.VolumeHelper
         private void ReadMetadata()
         {
             if (session == null) return;
-            if (metadataPending) { metadataDirty = true; return; }
+            if (metadataPending) return; // A fallback snapshot must not invalidate a newer event read.
+            if (metadataInFlight >= 2) { metadataDirty = true; return; }
+            ++metadataInFlight;
             metadataPending = true; metadataDirty = false; metadataStarted = DateTime.UtcNow;
             long selected = generation, version = ++metadataVersion;
             Task<MediaMetadata> task;
             try { task = session.Metadata(); }
-            catch (Exception error) { metadataPending = false; retryAt = DateTime.UtcNow.AddSeconds(5); Report("metadata", error); return; }
+            catch (Exception error) { --metadataInFlight; metadataPending = false; retryAt = DateTime.UtcNow.AddSeconds(5); Report("metadata", error); return; }
             task.ContinueWith(done => Post(() => {
-                if (selected != generation || version != metadataVersion) { Log("metadata", "ignored stale result"); return; }
+                --metadataInFlight;
+                if (selected != generation || version != metadataVersion) {
+                    if (metadataDirty) ReadMetadata();
+                    return;
+                }
                 metadataPending = false;
                 if (!Same(session, Select())) { Refresh(true); return; }
                 if (metadataDirty) { ReadMetadata(); return; }
@@ -219,11 +247,13 @@ namespace UsbDeck.VolumeHelper
                     retryAt = DateTime.UtcNow.AddSeconds(5);
                     Report("metadata", done.Exception == null ? (Exception)new OperationCanceledException() : done.Exception); return;
                 }
-                var state = snapshot.Copy();
+                var previous = snapshot;
+                var state = previous.Copy();
                 state.title = Clean(done.Result.Title, 512); state.artist = Clean(done.Result.Artist, 256);
                 state.status = state.title.Length == 0 ? "missing_metadata" : "ready"; state.error = null;
                 Store(state);
-                Log("metadata", "status=" + state.status + " playback=" + state.playback + " titleLength=" + state.title.Length);
+                if (previous.title != state.title || previous.artist != state.artist || previous.status != state.status)
+                    Log("metadata", "status=" + state.status + " playback=" + state.playback + " titleLength=" + state.title.Length);
             }));
         }
         public void Watch(bool enabled) { Post(() => { watching = enabled; if (enabled) { publish(snapshot.Copy()); Refresh(true); } }); }
@@ -245,6 +275,7 @@ namespace UsbDeck.VolumeHelper
                     if (controls.ContainsKey(key)) throw new InvalidOperationException("Thao tác media đang chờ Windows.");
                     long request = ++nextControl; controls[key] = request;
                     long selected = generation; Task<bool> task;
+                    Trace("dispatch action=" + action + " session=" + expectedSessionId);
                     try { task = session.Control(action); } catch { controls.Remove(key); throw; }
                     task.ContinueWith(done => Post(() => {
                         long active;
@@ -255,6 +286,7 @@ namespace UsbDeck.VolumeHelper
                             if (selected != generation) throw new InvalidOperationException("Phiên media đã đổi. Hãy thử lại.");
                             if (done.IsFaulted) throw done.Exception.GetBaseException();
                             if (done.IsCanceled || !done.Result) throw new InvalidOperationException("Windows từ chối thao tác media.");
+                            if (action == "previous" || action == "next") MetadataChanged();
                             completion.TrySetResult(snapshot.Copy()); Log("control", action + " accepted");
                         }
                         catch (Exception error) { completion.TrySetException(error); }

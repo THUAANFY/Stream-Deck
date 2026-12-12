@@ -11,6 +11,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.phi.usbdeck.*
 import com.phi.usbdeck.ui.theme.USBDeckTheme
@@ -42,9 +44,17 @@ class WindowsShortcutsDeviceTest {
         val bounds = WindowsShortcut.entries.associate { action -> action.actionId to
             compose.onNodeWithTag("shortcut:${action.actionId}").assertIsDisplayed().getUnclippedBoundsInRoot() }
         val controls = compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot()
+        val titleLayout = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag("media-title").performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(titleLayout) }
+        assertEquals(18.5f, titleLayout.single().layoutInput.style.fontSize.value, 0.1f)
         val panel = compose.onNodeWithTag("media-panel").getUnclippedBoundsInRoot()
         val first = bounds.getValue("tab_previous")
-        assertTrue((first.top - controls.bottom).value in 12f..16f)
+        assertTrue(first.top > controls.bottom)
+        assertTrue((panel.bottom - first.bottom).value in 8f..12f)
+        val divider = compose.onNodeWithTag("media-divider").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(divider.top > controls.bottom && divider.bottom < first.top)
+        assertTrue((divider.right - divider.left).value / (panel.right - panel.left).value in 0.55f..0.65f)
+        assertEquals((controls.bottom.value + first.top.value) / 2f, (divider.top.value + divider.bottom.value) / 2f, 0.6f)
         var previousRight = first.left
         for (action in WindowsShortcut.entries) {
             val cell = bounds.getValue(action.actionId)
@@ -58,6 +68,15 @@ class WindowsShortcutsDeviceTest {
         compose.onNodeWithTag("shortcut:task_view").assertIsNotEnabled()
         compose.onNodeWithTag("shortcut:tab_next").assertIsEnabled()
         assertEquals(listOf("task_view"), calls)
+        for (title in listOf("Tên ngắn", "Tiêu đề dài để kiểm tra hai dòng ".repeat(5), "")) {
+            compose.runOnIdle {
+                state.value = state.value.copy(pendingShortcutIds = emptySet(),
+                    media = state.value.media!!.copy(hasSession = title.isNotBlank(), title = title))
+            }
+            assertEquals(controls, compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot())
+            for (action in WindowsShortcut.entries)
+                assertEquals(bounds.getValue(action.actionId), compose.onNodeWithTag("shortcut:${action.actionId}").getUnclippedBoundsInRoot())
+        }
         compose.runOnIdle { state.value = state.value.copy(connection = UsbConnectionState.LOST, pendingShortcutIds = emptySet()) }
         for (action in WindowsShortcut.entries) {
             val node = compose.onNodeWithTag("shortcut:${action.actionId}").assertIsNotEnabled()
@@ -74,6 +93,8 @@ class WindowsShortcutsDeviceTest {
         WindowsShortcut.entries.forEach {
             val bounds = compose.onNodeWithTag("shortcut:${it.actionId}").assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
             assertTrue(bounds.left >= panel.left && bounds.right <= panel.right && bounds.bottom <= panel.bottom)
+            assertTrue((panel.bottom - bounds.bottom).value in 8f..12f)
+            assertTrue(compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot().bottom <= bounds.top)
         }
     }
 }

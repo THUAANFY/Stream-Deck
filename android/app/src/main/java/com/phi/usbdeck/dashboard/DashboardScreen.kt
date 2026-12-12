@@ -4,14 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
@@ -23,7 +20,6 @@ import com.phi.usbdeck.controls.QuickControls
 import com.phi.usbdeck.controls.MAX_VISIBLE_BUTTONS
 import com.phi.usbdeck.ui.icons.Lucide
 import com.phi.usbdeck.ui.theme.DeckStyle
-import kotlinx.coroutines.launch
 
 @Composable
 fun DashboardScreen(
@@ -40,7 +36,6 @@ fun DashboardScreen(
     onWindowsShortcut: (String) -> Unit = {}
 ) {
     val pager = rememberPagerState(initialPage = 0, pageCount = { 2 })
-    val scope = rememberCoroutineScope()
     var sliderTouched by remember { mutableStateOf(false) }
     val sliderLocked = sliderTouched || state.draggingVolume || state.draggingBrightness
     BoxWithConstraints(modifier.fillMaxSize().background(DeckStyle.Background)) {
@@ -60,22 +55,8 @@ fun DashboardScreen(
                     QuickControls(state, onRunAction, Modifier.weight(1f).fillMaxWidth())
                 }
             }
-            Row(Modifier.fillMaxWidth().height(if (compact) 28.dp else 32.dp).testTag("page-indicators"),
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                repeat(2) { page ->
-                    Box(Modifier.width(48.dp).fillMaxHeight()
-                        .selectable(selected = pager.currentPage == page, enabled = !sliderLocked, role = Role.Tab,
-                            onClick = { scope.launch { pager.animateScrollToPage(page) } })
-                        .semantics { contentDescription = "Trang ${page + 1}" }, contentAlignment = Alignment.Center) {
-                        val selected = pager.currentPage == page
-                        val indicatorColors = DeckStyle.MainGradient
-                        val inactive = DeckStyle.Border
-                        Box(Modifier.width(if (selected) 26.dp else 7.dp).height(6.dp)
-                            .background(if (selected) Brush.horizontalGradient(indicatorColors)
-                                else Brush.horizontalGradient(listOf(inactive, inactive)), CircleShape))
-                    }
-                }
-            }
+            DeckPageNavigation(pager, enabled = !sliderLocked, compact = compact,
+                modifier = Modifier.fillMaxWidth().height(if (compact) 28.dp else 32.dp))
         }
     }
 }

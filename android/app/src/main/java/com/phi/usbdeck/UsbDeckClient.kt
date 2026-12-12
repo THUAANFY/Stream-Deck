@@ -47,6 +47,7 @@ data class ComputerMedia(val hasSession: Boolean, val title: String, val artist:
 
 fun mediaControlKey(action: String): String = if (action == "play" || action == "pause") "play_pause" else action
 data class ButtonFeedback(val ok: Boolean, val message: String)
+data class MediaPlaybackIntent(val requestId: String, val sessionId: String, val playback: String)
 
 data class UsbUiState(
     val connection: UsbConnectionState = UsbConnectionState.DISCONNECTED,
@@ -69,6 +70,7 @@ data class UsbUiState(
     val mediaError: String? = null,
     val mediaMessage: String? = null,
     val pendingMediaControls: Set<String> = emptySet(),
+    val mediaPlaybackIntent: MediaPlaybackIntent? = null,
     val pendingShortcutIds: Set<String> = emptySet(),
     val shortcutMessage: String? = null,
     val buttons: List<QuickButton> = emptyList(),
@@ -89,6 +91,9 @@ data class UsbUiState(
             brightness.level != null && brightnessError == null
     val displayedBrightness: Int?
         get() = if (draggingBrightness || settlingBrightness) draftBrightness ?: brightness?.level else brightness?.level
+    val displayedMediaPlayback: String?
+        get() = mediaPlaybackIntent?.takeIf { connection == UsbConnectionState.CONNECTED &&
+            it.sessionId == media?.sessionId }?.playback ?: media?.playback
     fun canControlMedia(action: String): Boolean = connection == UsbConnectionState.CONNECTED &&
         (mediaError == null || media?.status == "error") && media?.supports(action) == true && mediaControlKey(action) !in pendingMediaControls
 }
@@ -133,7 +138,9 @@ class UsbDeckClient {
     private var flushBrightnessTask: Runnable? = null
     private data class ActionRequest(val buttonId: String, val label: String, val timer: Runnable)
     private val actionRequests = mutableMapOf<String, ActionRequest>()
-    private data class MediaRequest(val control: String, val sessionId: String, val timer: Runnable)
+    private data class MediaRequest(val control: String, val sessionId: String, val timer: Runnable,
+        val expectedPlayback: String?, val startingRevision: Long, var accepted: Boolean = false,
+        var confirmed: Boolean = false)
     private val mediaRequests = mutableMapOf<String, MediaRequest>()
     private data class ShortcutRequest(val actionId: String, val timer: Runnable)
     private val shortcutRequests = mutableMapOf<String, ShortcutRequest>()
@@ -478,8 +485,12 @@ class UsbDeckClient {
         }
         val id = UUID.randomUUID().toString()
         val timer = Runnable { finishMediaRequest(id, false, "Quá thời gian chờ media. Hãy thử lại.") }
-        mediaRequests[id] = MediaRequest(control, expectedSessionId, timer)
-        state = state.copy(pendingMediaControls = state.pendingMediaControls + control, mediaMessage = null)
+        val expected = when (action) { "play" -> "playing"; "pause" -> "paused"; else -> null }
+        mediaRequests[id] = MediaRequest(control, expectedSessionId, timer, expected,
+            maxOf(lastMediaRevision, state.media?.revision ?: -1))
+        state = state.copy(pendingMediaControls = state.pendingMediaControls + control, mediaMessage = null,
+            mediaPlaybackIntent = if (expected != null) MediaPlaybackIntent(id, expectedSessionId, expected) else state.mediaPlaybackIntent)
+        android.util.Log.d("UsbDeckMedia", "click id=$id action=$action at=${SystemClock.elapsedRealtime()}")
         val payload = JSONObject().put("type", "media_control").put("requestId", id)
             .put("sessionId", expectedSessionId).put("action", action)
         if (socket?.send(payload.toString()) != true) {
@@ -490,15 +501,24 @@ class UsbDeckClient {
     }
 
     private fun finishMediaRequest(id: String, ok: Boolean, error: String?) {
-        val request = mediaRequests.remove(id) ?: return
+        val request = mediaRequests[id] ?: return
+        if (ok && request.expectedPlayback != null && !request.confirmed) {
+            // A successful result acknowledges dispatch, not the publisher's playback transition.
+            request.accepted = true
+            return
+        }
+        mediaRequests.remove(id)
         handler.removeCallbacks(request.timer)
         state = state.copy(pendingMediaControls = state.pendingMediaControls - request.control,
+            mediaPlaybackIntent = state.mediaPlaybackIntent?.takeUnless { it.requestId == id },
             mediaMessage = if (ok) null else error ?: "Không điều khiển được media. Hãy thử lại.")
+        android.util.Log.d("UsbDeckMedia", "finish id=$id ok=$ok at=${SystemClock.elapsedRealtime()}")
     }
 
     private fun clearMediaWork() {
         mediaRequests.values.forEach { handler.removeCallbacks(it.timer) }
         mediaRequests.clear()
+        state = state.copy(mediaPlaybackIntent = null)
     }
 
     private fun handleMessage(text: String) {
@@ -563,7 +583,7 @@ class UsbDeckClient {
                     return
                 }
                 val version = (revision as Number).toLong()
-                if (version < 0 || version < lastMediaRevision) return
+                if (version < 0 || version <= lastMediaRevision) return
                 lastMediaRevision = version
                 val sessionChanged = state.media?.sessionId != sessionId
                 val interrupted = sessionChanged && mediaRequests.isNotEmpty()
@@ -574,6 +594,18 @@ class UsbDeckClient {
                     pendingMediaControls = if (sessionChanged) emptySet() else state.pendingMediaControls,
                     mediaMessage = if (interrupted) "Phiên media đã đổi. Hãy thử lại." else state.mediaMessage,
                     mediaError = (error as? String)?.take(160))
+                android.util.Log.d("UsbDeckMedia", "state rev=$version playback=$playback titleLength=${title.length} at=${SystemClock.elapsedRealtime()}")
+                if (error is String) {
+                    clearMediaWork()
+                    state = state.copy(pendingMediaControls = emptySet())
+                } else {
+                    mediaRequests.toMap().forEach { (id, request) ->
+                        if (request.sessionId == sessionId && version > request.startingRevision && request.expectedPlayback != null) {
+                            request.confirmed = request.expectedPlayback == playback
+                            if (request.confirmed && request.accepted) finishMediaRequest(id, true, null)
+                        }
+                    }
+                }
             }
             "media_error" -> {
                 clearMediaWork()

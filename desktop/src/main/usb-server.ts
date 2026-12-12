@@ -113,6 +113,8 @@ export function startUsbServer(
     const changed =
       JSON.stringify({ ...mediaState, revision: 0 }) !== JSON.stringify({ ...state, revision: 0 })
     mediaState = state
+    if (changed && process.env.USB_DECK_MEDIA_TRACE === '1')
+      console.info('[media timing]', new Date().toISOString(), 'socket state', state.playback, 'titleLength', state.title.length)
     if (changed)
       for (const socket of server.clients) send(socket, { type: 'media_state', ...state })
   }
@@ -327,11 +329,15 @@ export function startUsbServer(
           return
         }
         // The native helper rechecks both the opaque session ID and current capabilities.
+        if (process.env.USB_DECK_MEDIA_TRACE === '1')
+          console.info('[media timing]', new Date().toISOString(), 'socket command', requestId, action, sessionId)
         void system.controlMedia(sessionId, action as MediaAction).then(
           (state) => {
             publishMedia(state)
             send(socket, { type: 'media_state', ...(mediaState ?? state) })
             send(socket, { type: 'result', requestId, ok: true })
+            if (process.env.USB_DECK_MEDIA_TRACE === '1')
+              console.info('[media timing]', new Date().toISOString(), 'socket accepted', requestId)
           },
           (error: unknown) => {
             send(socket, {
