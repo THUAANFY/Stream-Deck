@@ -133,7 +133,7 @@ Trang 1 dùng hai vùng: đồng hồ/ngày và media bên trái; âm lượng/�
 
 Khi kéo, Android cập nhật ngay và gộp lệnh tối đa khoảng 5 lần/giây; thả tay gửi mức cuối rồi đọc lại. Windows chỉ theo dõi độ sáng mỗi 2 giây khi có client USB. Thao tác WMI/DDC/CI và metadata chạy ở tiến trình helper riêng (`--system`) để không chặn Core Audio hoặc phím tắt. Đóng Electron sẽ đóng cả hai tiến trình helper.
 
-Media chỉ đọc phiên hiện tại từ **Windows Global System Media Transport Controls**: tiêu đề, nghệ sĩ/kênh nếu được cung cấp, nguồn và trạng thái phát/tạm dừng. Cập nhật theo sự kiện đổi metadata, playback và phiên; kết nối lại đọc trạng thái mới. Chrome/Edge được hiển thị bằng tên trình duyệt nếu Windows chỉ cung cấp nguồn trình duyệt. Không có phiên thì hiện “Chưa có nội dung đang phát”. Không đăng nhập dịch vụ, tải ảnh bìa hay thêm nút điều khiển phát nhạc.
+Media đọc và điều khiển phiên hiện tại qua **Windows Global System Media Transport Controls**: tiêu đề, nghệ sĩ/kênh nếu được cung cấp, nguồn và trạng thái phát/tạm dừng. Cập nhật theo sự kiện đổi metadata, playback và phiên; kết nối lại đọc trạng thái mới. Chrome/Edge được hiển thị bằng tên trình duyệt nếu Windows chỉ cung cấp nguồn trình duyệt. Không có phiên thì hiện “Chưa có nội dung đang phát”. Không đăng nhập dịch vụ hoặc tải ảnh bìa. Ba nút Prev, Play/Pause và Next chỉ được bật khi phiên hiện tại hỗ trợ thao tác tương ứng.
 
 Build helper dùng .NET Framework 4.x và WinMetadata có sẵn trong Windows; không cần cài Windows SDK hoặc .NET SDK. GSMTC cần Windows 10 1809 trở lên. Lệnh build desktop/helper và Android ở trên giữ nguyên.
 
@@ -142,7 +142,7 @@ Build helper dùng .NET Framework 4.x và WinMetadata có sẵn trong Windows; k
 {"type":"get_brightness","requestId":"..."}
 {"type":"brightness_state","supported":true,"level":75,"monitor":"Màn hình chính","revision":1}
 {"type":"brightness_state","supported":false,"level":null,"monitor":"Màn hình chính","reason":"Màn hình này không hỗ trợ chỉnh độ sáng","revision":2}
-{"type":"media_state","hasSession":true,"title":"Tên nội dung","artist":"Tên kênh","source":"Google Chrome","playback":"playing","revision":1}
+{"type":"media_state","hasSession":true,"sessionId":"opaque-session-id","title":"Tên nội dung","artist":"Tên kênh","source":"Google Chrome","playback":"playing","canPlay":false,"canPause":true,"canPrevious":false,"canNext":false,"revision":1}
 ```
 
 `level` chỉ nhận số nguyên 0–100. Kết quả lệnh giữ `result`/`requestId` như trước. `brightness_error`/`media_error` báo lỗi riêng, không làm mất điều khiển âm lượng hoặc nút đã gán. Android dùng revision để bỏ trạng thái cũ; nhận trạng thái không tạo lệnh ngược. Mất USB hủy chờ, khóa điều khiển và giữ bố cục nút; cắm lại và bấm kết nối để lấy snapshot mới.
@@ -157,3 +157,27 @@ API tham khảo: [WMI brightness](https://learn.microsoft.com/en-us/windows/win3
 - GSMTC đã đọc được tiêu đề/kênh từ Chrome; sự kiện tạm dừng/phát lại được xác minh ở helper Windows và đã khôi phục playback. Kiểm thử sự kiện media trực tiếp trên Samsung bị bỏ qua vì lúc chạy không có phiên đang phát.
 - Màn hình không hỗ trợ, chưa có media, chuyển phiên, metadata dài, revision cũ và dữ liệu sai được kiểm tra bằng dữ liệu kiểm thử. Chữ thứ/ngày được thống nhất để Android và JDK không khác cách viết hoa.
 - Còn cần thử màn hình rời DDC/CI thật, đổi bài/video và trạng thái media trên điện thoại khi nội dung đang phát, cùng rút/cắm cáp thật. Sau khi ADB nối lại, tạo lại reverse rồi bấm Kết nối USB.
+
+
+## Điều khiển ô Media
+
+Ô Media giữ vùng tiêu đề tối đa 2 dòng, dòng phụ 1 dòng và ba nút ở bên phải. Nút giữa hiện Pause khi Windows đang phát và Play khi tạm dừng; giao diện chỉ đổi theo trạng thái thật. Vùng nút và chiều cao khối được giữ khi đổi nội dung, chờ phản hồi, lỗi hoặc không có phiên. Nút bị khóa riêng trong lúc chờ, khi mất USB hoặc khi ứng dụng phát không hỗ trợ thao tác đó.
+
+```json
+{"type":"media_control","requestId":"...","sessionId":"opaque-session-id","action":"pause"}
+{"type":"result","requestId":"...","ok":true}
+```
+
+`action` chỉ nhận `previous`, `play`, `pause`, `next`. Android gửi mã phiên đã gắn với ô đang hiển thị. Helper Windows kiểm tra lại đúng phiên COM và các cờ `IsPlayEnabled`, `IsPauseEnabled`, `IsPreviousEnabled`, `IsNextEnabled` ngay trước khi gọi GSMTC. Mã phiên thay đổi khi đổi phiên hoặc khởi động lại helper; lệnh cũ bị từ chối và đồng bộ lại, không được chuyển sang ứng dụng khác. Nút giữa gửi Play/Pause tường minh, không gửi phím media toàn hệ thống.
+
+Kết quả giữ quy ước `requestId`/`result`. Android chờ tối đa 8 giây, sau đó bỏ trạng thái chờ và cho thử lại; mất USB hoặc đổi phiên cũng kết thúc chờ. Lỗi/hết hạn hiển thị ngắn trong ô. Hết hạn lệnh media không dừng tiến trình helper; metadata và các phần còn lại tiếp tục hoạt động. Khi Windows hoặc trình duyệt đổi nội dung, playback hay khả năng điều khiển, trạng thái mới tự gửi qua USB.
+
+API tham khảo: [GSMTC session actions](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssession), [capabilities](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionplaybackcontrols).
+
+
+### Kiểm tra nâng cấp Media
+
+- Helper Windows, desktop typecheck/build, ESLint và Android `assembleDebug` đạt. 33 test desktop ban đầu và 6 test system-service sau khi bổ sung kiểm thử timeout đều đạt; Android có 29 unit test, 9 kiểm thử UI/client và 2 kiểm thử USB thật đạt.
+- Samsung SM-N9500/API 28 điều khiển Play/Pause của phiên Chrome đang hiển thị; thao tác trực tiếp trên Windows cũng tự đổi icon/trạng thái trên Samsung. Đã khôi phục trạng thái phát ban đầu sau kiểm thử.
+- Phiên video Chrome đang dùng báo không hỗ trợ Prev/Next, hai nút bị khóa đúng. Mã phiên giả/cũ bị helper từ chối. Dữ liệu kiểm thử xác minh đổi phiên, khả năng hỗ trợ từng nút, nhấn trùng, phản hồi lỗi, timeout, mất USB, tiêu đề dài và chữ hệ thống 2×.
+- Chưa tìm thấy Spotify ở gói Appx, danh sách gỡ cài đặt hoặc vị trí cài thông thường. Còn cần thử Spotify và Prev/Next thật với một playlist/ứng dụng hỗ trợ; chuyển qua lại giữa hai ứng dụng media thật cũng cần kiểm tra thêm.

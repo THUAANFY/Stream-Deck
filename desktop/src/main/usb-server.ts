@@ -4,7 +4,13 @@ import { MAX_LAYOUT_BYTES } from '../shared/buttons.ts'
 import type { UsbStatus } from '../shared/usb'
 import type { VolumeController, VolumeState } from './volume-service'
 import type { ActionController } from './action-runner'
-import type { BrightnessState, MediaState, SystemController } from './system-service'
+import type {
+  BrightnessState,
+  MediaAction,
+  MediaState,
+  SystemController,
+  SystemFeature
+} from './system-service'
 
 const HOST = '127.0.0.1'
 const PORT = 8765
@@ -108,11 +114,11 @@ export function startUsbServer(
     if (changed)
       for (const socket of server.clients) send(socket, { type: 'media_state', ...state })
   }
-  const systemError = (error: string): void => {
+  const systemError = (error: string, feature?: SystemFeature): void => {
     if (closed) return
     for (const socket of server.clients) {
-      send(socket, { type: 'brightness_error', error })
-      send(socket, { type: 'media_error', error })
+      if (!feature || feature === 'brightness') send(socket, { type: 'brightness_error', error })
+      if (!feature || feature === 'media') send(socket, { type: 'media_error', error })
     }
   }
   const unsubscribeSystem = system?.subscribe(publishBrightness, publishMedia, systemError)
@@ -221,7 +227,10 @@ export function startUsbServer(
         send(socket, { type: 'error', message: 'Thông điệp phải là một đối tượng JSON.' })
         return
       }
-      const { type, requestId, level, muted, buttonId } = message as Record<string, unknown>
+      const { type, requestId, level, muted, buttonId, sessionId, action } = message as Record<
+        string,
+        unknown
+      >
       if (
         typeof type !== 'string' ||
         typeof requestId !== 'string' ||
@@ -256,6 +265,52 @@ export function startUsbServer(
                     : 'Không thực hiện được hành động.'
               })
           )
+        return
+      }
+      if (type === 'media_control') {
+        if (
+          typeof sessionId !== 'string' ||
+          !sessionId.trim() ||
+          sessionId.length > 128 ||
+          typeof action !== 'string' ||
+          !['play', 'pause', 'previous', 'next'].includes(action)
+        ) {
+          send(socket, { type: 'result', requestId, ok: false, error: 'Lệnh media không hợp lệ.' })
+          return
+        }
+        if (!system) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'Dịch vụ media không khả dụng.'
+          })
+          return
+        }
+        // The native helper rechecks both the opaque session ID and current capabilities.
+        void system.controlMedia(sessionId, action as MediaAction).then(
+          (state) => {
+            publishMedia(state)
+            send(socket, { type: 'media_state', ...(mediaState ?? state) })
+            send(socket, { type: 'result', requestId, ok: true })
+          },
+          (error: unknown) => {
+            send(socket, {
+              type: 'result',
+              requestId,
+              ok: false,
+              error:
+                error instanceof Error
+                  ? error.message.slice(0, 160)
+                  : 'Không điều khiển được media.'
+            })
+            void system
+              .getMedia()
+              .then(publishMedia, () =>
+                send(socket, { type: 'media_error', error: 'Không đọc lại được phiên media.' })
+              )
+          }
+        )
         return
       }
       if (type === 'get_brightness' || type === 'set_brightness') {

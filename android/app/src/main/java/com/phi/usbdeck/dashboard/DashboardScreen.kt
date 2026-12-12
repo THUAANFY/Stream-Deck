@@ -35,7 +35,8 @@ fun DashboardScreen(
     onRunAction: (String) -> Unit,
     modifier: Modifier = Modifier,
     onBrightnessChange: (Int) -> Unit = {},
-    onBrightnessChangeFinished: () -> Unit = {}
+    onBrightnessChangeFinished: () -> Unit = {},
+    onMediaAction: (String, String) -> Unit = { _, _ -> }
 ) {
     val pager = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val scope = rememberCoroutineScope()
@@ -51,7 +52,7 @@ fun DashboardScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("deck-pager"),
                 beyondViewportPageCount = 1, userScrollEnabled = !sliderLocked, key = { it }) { page ->
                 if (page == 0) OverviewPage(state, onConnect, onVolumeChange, onVolumeChangeFinished,
-                    onToggleMute, onBrightnessChange, onBrightnessChangeFinished, { sliderTouched = it })
+                    onToggleMute, onBrightnessChange, onBrightnessChangeFinished, onMediaAction, { sliderTouched = it })
                 else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                     val title = if (state.buttons.size > MAX_VISIBLE_BUTTONS) "Điều khiển nhanh · $MAX_VISIBLE_BUTTONS/${state.buttons.size}" else "Điều khiển nhanh"
                     ConnectionHeader(title, state, onConnect, Modifier.fillMaxWidth().height(if (compact) 32.dp else 40.dp))
@@ -81,32 +82,32 @@ fun DashboardScreen(
 @Composable
 private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -> Unit,
     finish: () -> Unit, mute: () -> Unit, brightnessChange: (Int) -> Unit,
-    brightnessFinish: () -> Unit, sliderTouch: (Boolean) -> Unit) {
+    brightnessFinish: () -> Unit, mediaAction: (String, String) -> Unit, sliderTouch: (Boolean) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().testTag("overview-page")) {
         val compact = maxHeight < 240.dp
-        val gap = if (compact) 4.dp else 8.dp
-        val statusHeight = minOf(if (compact) 32.dp else 40.dp, maxHeight * 0.18f)
-        val pad = if (compact) 6.dp else 12.dp
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                OverviewCard(Modifier.weight(0.55f).fillMaxHeight().testTag("clock-media-panel"), pad) {
-                    ClockWidget(Modifier.weight(0.48f).fillMaxWidth())
-                    Spacer(Modifier.height(gap))
-                    HorizontalDivider(color = DeckStyle.Border)
-                    Spacer(Modifier.height(gap))
-                    MediaWidget(state, Modifier.weight(0.52f).fillMaxWidth())
+        val gap = if (compact) 6.dp else 14.dp
+        val pad = if (compact) 4.dp else 12.dp
+        val batteryHeight = minOf(32.dp, maxHeight * 0.17f)
+        val usbHeight = minOf(34.dp, maxHeight * 0.18f)
+        NeuBoard(Modifier.fillMaxSize().testTag("overview-board"), compact) {
+            Row(Modifier.fillMaxSize().padding(pad), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Column(Modifier.weight(0.28f).fillMaxHeight().testTag("device-zone"),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        Box(Modifier.fillMaxWidth().height(minOf(140.dp, maxHeight)).align(Alignment.CenterStart)
+                            .neuWell(12.dp).testTag("clock-card")) {
+                            ClockWidget(Modifier.fillMaxSize().padding(if (compact) 6.dp else 12.dp))
+                        }
+                    }
+                    PhoneBatteryWidget(Modifier.fillMaxWidth().height(batteryHeight))
+                    UsbStatus(state, connect, Modifier.fillMaxWidth().height(usbHeight))
                 }
-                OverviewCard(Modifier.weight(0.45f).fillMaxHeight().testTag("system-panel"), pad) {
-                    VolumeControls(state, change, finish, mute, sliderTouch, Modifier.weight(1f).fillMaxWidth())
-                    HorizontalDivider(color = DeckStyle.Border)
-                    Spacer(Modifier.height(gap))
-                    BrightnessControls(state, brightnessChange, brightnessFinish, sliderTouch, Modifier.weight(1f).fillMaxWidth())
+                MediaWidget(state, Modifier.weight(0.40f).fillMaxHeight(), mediaAction, contentPadding = if (compact) 2.dp else 6.dp)
+                Row(Modifier.weight(0.32f).fillMaxHeight().testTag("mixer-zone"),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp)) {
+                    VolumeControls(state, change, finish, mute, sliderTouch, Modifier.weight(1f).fillMaxHeight())
+                    BrightnessControls(state, brightnessChange, brightnessFinish, sliderTouch, Modifier.weight(1f).fillMaxHeight())
                 }
-            }
-            Row(Modifier.fillMaxWidth().height(statusHeight), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PhoneBatteryWidget(Modifier.weight(0.45f).fillMaxHeight())
-                UsbStatus(state, connect, Modifier.weight(0.55f).fillMaxHeight())
             }
         }
     }

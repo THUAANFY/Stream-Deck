@@ -504,3 +504,135 @@ test('brightness validates writes and reads hardware values; media and unsupport
   assert.equal(latest.find((message) => message.type === 'brightness_state').supported, false)
   assert.equal(latest.find((message) => message.type === 'media_state').playback, 'paused')
 })
+
+test('media controls preserve the displayed session, validate actions, refresh errors and broadcast real capability changes', async (t) => {
+  let current = {
+    hasSession: true,
+    title: 'A',
+    artist: 'Kênh',
+    source: 'Chrome',
+    playback: 'playing',
+    sessionId: 'session-a',
+    canPlay: true,
+    canPause: true,
+    canPrevious: true,
+    canNext: false,
+    revision: 0
+  }
+  let onMedia
+  const writes = []
+  const system = {
+    watch: () => undefined,
+    subscribe(brightness, media) {
+      onMedia = media
+      return () => {}
+    },
+    async getBrightness() {
+      return { supported: false, level: null, monitor: 'None', revision: 1 }
+    },
+    async getMedia() {
+      current = { ...current, revision: current.revision + 1 }
+      onMedia(current)
+      return current
+    },
+    async controlMedia(sessionId, action) {
+      writes.push({ sessionId, action })
+      if (sessionId !== current.sessionId) throw new Error('Phiên media đã đổi. Hãy thử lại.')
+      const capabilities = {
+        play: 'canPlay',
+        pause: 'canPause',
+        previous: 'canPrevious',
+        next: 'canNext'
+      }
+      if (!current[capabilities[action]]) throw new Error('Phiên media không hỗ trợ thao tác này.')
+      if (action === 'play' || action === 'pause')
+        current = { ...current, playback: action === 'play' ? 'playing' : 'paused' }
+      return this.getMedia()
+    }
+  }
+  await start(t, undefined, undefined, undefined, system)
+  const { socket, receive } = await connect(t)
+  const until = async (predicate) => {
+    for (;;) {
+      const m = await receive()
+      if (predicate(m)) return m
+    }
+  }
+  const snapshot = await until((m) => m.type === 'media_state')
+  assert.equal(snapshot.canNext, false)
+  assert.equal(snapshot.sessionId, 'session-a')
+  for (const invalid of [
+    { action: 'toggle', sessionId: 'session-a' },
+    { action: 'play', sessionId: 42 },
+    { action: 42, sessionId: 'session-a' },
+    { action: 'pause', sessionId: '' }
+  ]) {
+    socket.send(JSON.stringify({ type: 'media_control', requestId: 'invalid-media', ...invalid }))
+    assert.equal((await until((m) => m.requestId === 'invalid-media')).ok, false)
+  }
+  assert.equal(writes.length, 0)
+  socket.send(
+    JSON.stringify({
+      type: 'media_control',
+      requestId: 'pause-a',
+      sessionId: 'session-a',
+      action: 'pause'
+    })
+  )
+  assert.equal((await until((m) => m.type === 'media_state')).playback, 'paused')
+  assert.equal((await until((m) => m.requestId === 'pause-a')).ok, true)
+  socket.send(
+    JSON.stringify({
+      type: 'media_control',
+      requestId: 'unsupported-next',
+      sessionId: 'session-a',
+      action: 'next'
+    })
+  )
+  assert.equal((await until((m) => m.requestId === 'unsupported-next')).ok, false)
+  current = {
+    ...current,
+    title: 'B',
+    source: 'Spotify',
+    sessionId: 'session-b',
+    canNext: true,
+    revision: current.revision + 1
+  }
+  onMedia(current)
+  assert.equal((await until((m) => m.type === 'media_state')).sessionId, 'session-b')
+  socket.send(
+    JSON.stringify({
+      type: 'media_control',
+      requestId: 'stale-a',
+      sessionId: 'session-a',
+      action: 'play'
+    })
+  )
+  assert.equal((await until((m) => m.requestId === 'stale-a')).ok, false)
+  assert.deepEqual(writes.at(-1), { sessionId: 'session-a', action: 'play' })
+  socket.send(
+    JSON.stringify({
+      type: 'media_control',
+      requestId: 'play-b',
+      sessionId: 'session-b',
+      action: 'play'
+    })
+  )
+  assert.equal(
+    (await until((m) => m.type === 'media_state' && m.playback === 'playing')).sessionId,
+    'session-b'
+  )
+  assert.equal((await until((m) => m.requestId === 'play-b')).ok, true)
+  current = {
+    ...current,
+    hasSession: false,
+    sessionId: null,
+    canPlay: false,
+    canPause: false,
+    canPrevious: false,
+    canNext: false,
+    revision: current.revision + 1
+  }
+  onMedia(current)
+  assert.equal((await until((m) => m.type === 'media_state')).hasSession, false)
+})

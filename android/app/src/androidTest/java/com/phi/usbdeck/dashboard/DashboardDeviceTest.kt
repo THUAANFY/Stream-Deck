@@ -72,11 +72,13 @@ class DashboardDeviceTest {
         compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithText("Mở Notepad").assertDoesNotExist()
         compose.onNodeWithTag("month-calendar").assertDoesNotExist()
-        compose.onNodeWithText(vietnameseLongDate(LocalDate.now()), useUnmergedTree = true).assertIsDisplayed()
+        val today = LocalDate.now()
+        compose.onNodeWithText("${vietnameseWeekday(today)} · ${today.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))}",
+            useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("media-panel").assertIsDisplayed()
         compose.onNodeWithTag("brightness-slider").assertIsDisplayed()
         val indicators = compose.onNodeWithTag("page-indicators").fetchSemanticsNode().boundsInRoot
-        for (tag in listOf("clock-media-panel", "system-panel", "phone-battery", "overview-usb")) {
+        for (tag in listOf("device-zone", "clock-card", "media-panel", "mixer-zone", "volume-panel", "brightness-panel")) {
             val bounds = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             assertTrue(bounds.bottom <= indicators.top)
         }

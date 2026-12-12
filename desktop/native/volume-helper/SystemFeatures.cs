@@ -23,7 +23,7 @@ namespace UsbDeck.VolumeHelper
             }
         }
 
-        public static void Run()
+        public static void Run(string feature = "all")
         {
             var input = new BlockingCollection<string>(128);
             var reader = new Thread(() => {
@@ -31,7 +31,7 @@ namespace UsbDeck.VolumeHelper
                 finally { input.CompleteAdding(); }
             }) { IsBackground = true };
             reader.Start();
-            using (var media = new MediaWatcher(PublishMedia))
+            using (var media = feature == "brightness" ? null : new MediaWatcher(PublishMedia))
             {
                 bool watching = false;
                 string lastBrightness = null;
@@ -39,35 +39,48 @@ namespace UsbDeck.VolumeHelper
                 while (!input.IsCompleted)
                 {
                     string line;
-                    int wait = watching ? Math.Max(0, (int)(nextPoll - DateTime.UtcNow).TotalMilliseconds) : Timeout.Infinite;
+                    int wait = watching && feature != "media" ? Math.Max(0, (int)(nextPoll - DateTime.UtcNow).TotalMilliseconds) : Timeout.Infinite;
                     if (input.TryTake(out line, wait))
                     {
                         string id = null;
+                        string type = null;
                         try
                         {
                             Dictionary<string, object> command;
                             lock (output) { command = Json.DeserializeObject(line) as Dictionary<string, object>; }
                             if (command == null || !command.ContainsKey("type") || !(command["type"] is string)) throw new ArgumentException("Lệnh helper không hợp lệ.");
-                            string type = (string)command["type"];
+                            type = (string)command["type"];
                             if (type == "shutdown") return;
                             if (type == "watch")
                             {
                                 if (!command.ContainsKey("enabled") || !(command["enabled"] is bool)) throw new ArgumentException("Trạng thái theo dõi không hợp lệ.");
                                 watching = (bool)command["enabled"];
-                                media.Watch(watching);
+                                if (media != null) media.Watch(watching);
                                 nextPoll = DateTime.UtcNow;
                             }
                             else
                             {
                                 id = command.ContainsKey("id") ? command["id"] as string : null;
                                 if (String.IsNullOrWhiteSpace(id) || id.Length > 128) throw new ArgumentException("Thiếu ID helper.");
-                                if (type == "get_media")
+                                if (type == "get_media" && media != null)
                                 {
                                     var state = media.Read();
                                     PublishMedia(state);
                                     Write(new { id = id, ok = true, state = state });
                                 }
-                                else if (type == "get_brightness" || type == "set_brightness")
+                                else if (type == "media_control" && media != null)
+                                {
+                                    object action, sessionId;
+                                    if (!command.TryGetValue("action", out action) || !(action is string) ||
+                                        !command.TryGetValue("sessionId", out sessionId) || !(sessionId is string) ||
+                                        String.IsNullOrWhiteSpace((string)sessionId) || ((string)sessionId).Length > 128 ||
+                                        ((string)action != "play" && (string)action != "pause" && (string)action != "previous" && (string)action != "next"))
+                                        throw new ArgumentException("Lệnh media không hợp lệ.");
+                                    var state = media.Execute((string)sessionId, (string)action);
+                                    PublishMedia(state);
+                                    Write(new { id = id, ok = true, state = state });
+                                }
+                                else if (feature != "media" && (type == "get_brightness" || type == "set_brightness"))
                                 {
                                     int? level = null;
                                     if (type == "set_brightness")
@@ -85,10 +98,13 @@ namespace UsbDeck.VolumeHelper
                         }
                         catch (Exception error)
                         {
-                            Write(new { id = id, ok = false, error = Describe(error) });
+                            string detail = type == "media_control" && !(error is ArgumentException) && !(error is InvalidOperationException)
+                                ? "Không điều khiển được media Windows. Hãy thử lại." : Describe(error);
+                            Write(new { id = id, ok = false, error = detail });
+                            if (type == "media_control" && media != null) PublishMedia(media.Read());
                         }
                     }
-                    if (watching && DateTime.UtcNow >= nextPoll)
+                    if (feature != "media" && watching && DateTime.UtcNow >= nextPoll)
                     {
                         try
                         {
@@ -98,13 +114,12 @@ namespace UsbDeck.VolumeHelper
                             if (snapshot != lastBrightness) Write(new { type = "brightness_state", state = state });
                             lastBrightness = snapshot;
                         }
-                        catch
+                        catch (Exception error)
                         {
-                            var state = new BrightnessState { supported = false, monitor = "Màn hình chính", reason = "Không đọc được độ sáng màn hình chính." };
-                            string snapshot;
-                            lock (output) { snapshot = Json.Serialize(state); }
-                            if (snapshot != lastBrightness) Write(new { type = "brightness_state", state = state });
-                            lastBrightness = snapshot;
+                            string detail = Describe(error);
+                            if (lastBrightness != "error:" + detail) Write(new { type = "brightness_error", error = detail });
+                            lastBrightness = "error:" + detail;
+                            Console.Error.WriteLine("brightness read: " + error.GetType().Name);
                         }
                         nextPoll = DateTime.UtcNow.AddSeconds(2);
                     }

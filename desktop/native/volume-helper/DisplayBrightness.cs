@@ -26,7 +26,7 @@ namespace UsbDeck.VolumeHelper
             IntPtr primary = MonitorFromPoint(new Point(), 1);
             var info = new MonitorInfo { cbSize = Marshal.SizeOf(typeof(MonitorInfo)) };
             if (primary == IntPtr.Zero || !GetMonitorInfo(primary, ref info))
-                return Unavailable("Màn hình chính", requested);
+                throw new InvalidOperationException("Không xác định được màn hình chính Windows.");
             string name = info.device;
             string instance = null;
             for (uint index = 0; index < 16; index++)
@@ -42,10 +42,11 @@ namespace UsbDeck.VolumeHelper
             if (instance != null && TryWmi(instance, name, requested, out state)) return state;
 
             uint count;
-            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(primary, out count) || count == 0 || count > 16)
-                return Unavailable(name, requested);
+            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(primary, out count)) return ReadFailure(name, requested, Marshal.GetLastWin32Error());
+            if (count == 0) return Unavailable(name, requested);
+            if (count > 16) throw new InvalidOperationException("Số màn hình vật lý không hợp lệ.");
             var monitors = new PhysicalMonitor[count];
-            if (!GetPhysicalMonitorsFromHMONITOR(primary, count, monitors)) return Unavailable(name, requested);
+            if (!GetPhysicalMonitorsFromHMONITOR(primary, count, monitors)) return ReadFailure(name, requested, Marshal.GetLastWin32Error());
             try
             {
                 // The first physical monitor of the primary logical display is the default target.
@@ -57,9 +58,9 @@ namespace UsbDeck.VolumeHelper
                 {
                     min = 0;
                     if (!GetVCPFeatureAndVCPFeatureReply(physical.handle, 0x10, out code, out current, out max))
-                        return Unavailable(name, requested);
+                        return ReadFailure(name, requested, Marshal.GetLastWin32Error());
                 }
-                if (max <= min || current < min || current > max) return Unavailable(name, requested);
+                if (max <= min || current < min || current > max) throw new InvalidOperationException("Màn hình trả về mức độ sáng không hợp lệ.");
                 if (requested.HasValue)
                 {
                     uint target = min + (uint)Math.Round((max - min) * requested.Value / 100.0);
@@ -74,6 +75,15 @@ namespace UsbDeck.VolumeHelper
                 return new BrightnessState { supported = true, level = (int)Math.Round((current - min) * 100.0 / (max - min)), monitor = name };
             }
             finally { DestroyPhysicalMonitors(count, monitors); }
+        }
+
+        private static BrightnessState ReadFailure(string name, int? requested, int code)
+        {
+            // Only explicit unsupported replies are a hardware limitation. I2C/driver faults are errors.
+            uint status = unchecked((uint)code);
+            if (code == 50 || code == 120 || status == 0xC0262580 || status == 0xC0262584 ||
+                status == 0xC01E0580 || status == 0xC01E0584) return Unavailable(name, requested);
+            throw new InvalidOperationException("Không đọc được độ sáng qua DDC/CI (0x" + status.ToString("X8") + ").");
         }
 
         private static BrightnessState Unavailable(string name, int? requested)
@@ -118,9 +128,15 @@ namespace UsbDeck.VolumeHelper
                     break;
                 }
             }
-            catch (ManagementException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
-            if (matched == null || level < 0 || level > 100) return false;
+            catch (ManagementException error)
+            {
+                if (error.ErrorCode == ManagementStatus.InvalidClass || error.ErrorCode == ManagementStatus.NotFound) return false;
+                throw new InvalidOperationException("Không đọc được độ sáng qua WMI.", error);
+            }
+            catch (UnauthorizedAccessException error) { throw new InvalidOperationException("Windows từ chối quyền đọc độ sáng WMI.", error); }
+            if (matched == null) return false;
+            if (level < 0 || level > 100)
+                throw new InvalidOperationException("WMI tr? v? m?c ?? s?ng kh?ng h?p l?.");
             if (namedInstance != matched)
             {
                 namedInstance = matched;
@@ -195,12 +211,12 @@ namespace UsbDeck.VolumeHelper
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplayDevices(string device, uint index, ref DisplayDevice info, uint flags);
-        [DllImport("dxva2.dll")] private static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr monitor, out uint count);
-        [DllImport("dxva2.dll", CharSet = CharSet.Unicode)] private static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr monitor, uint count, [Out] PhysicalMonitor[] monitors);
-        [DllImport("dxva2.dll")] private static extern bool DestroyPhysicalMonitors(uint count, [In] PhysicalMonitor[] monitors);
-        [DllImport("dxva2.dll")] private static extern bool GetMonitorBrightness(IntPtr monitor, out uint min, out uint current, out uint max);
-        [DllImport("dxva2.dll")] private static extern bool SetMonitorBrightness(IntPtr monitor, uint value);
-        [DllImport("dxva2.dll")] private static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr monitor, byte feature, out uint type, out uint current, out uint max);
-        [DllImport("dxva2.dll")] private static extern bool SetVCPFeature(IntPtr monitor, byte feature, uint value);
+        [DllImport("dxva2.dll", SetLastError = true)] private static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr monitor, out uint count);
+        [DllImport("dxva2.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr monitor, uint count, [Out] PhysicalMonitor[] monitors);
+        [DllImport("dxva2.dll", SetLastError = true)] private static extern bool DestroyPhysicalMonitors(uint count, [In] PhysicalMonitor[] monitors);
+        [DllImport("dxva2.dll", SetLastError = true)] private static extern bool GetMonitorBrightness(IntPtr monitor, out uint min, out uint current, out uint max);
+        [DllImport("dxva2.dll", SetLastError = true)] private static extern bool SetMonitorBrightness(IntPtr monitor, uint value);
+        [DllImport("dxva2.dll", SetLastError = true)] private static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr monitor, byte feature, out uint type, out uint current, out uint max);
+        [DllImport("dxva2.dll", SetLastError = true)] private static extern bool SetVCPFeature(IntPtr monitor, byte feature, uint value);
     }
 }

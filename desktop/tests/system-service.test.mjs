@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { resolve, join, dirname, basename } from 'node:path'
 import test from 'node:test'
 import { SystemService, parseBrightness, parseMedia } from '../src/main/system-service.ts'
 
@@ -50,7 +52,91 @@ test('unavailable system helper rejects safely without affecting the server proc
   await service.close()
 })
 
+test('media capabilities require a valid session token; missing legacy flags stay disabled', () => {
+  const basic = {
+    hasSession: true,
+    title: 'Bài hát',
+    artist: '',
+    source: 'Spotify',
+    playback: 'paused'
+  }
+  const legacy = parseMedia(basic, 1)
+  assert.equal(legacy.sessionId, null)
+  assert.equal(legacy.canPlay, false)
+  const enabled = parseMedia(
+    {
+      ...basic,
+      sessionId: 'opaque-session',
+      canPlay: true,
+      canPause: false,
+      canPrevious: true,
+      canNext: false
+    },
+    2
+  )
+  assert.equal(enabled.canPrevious, true)
+  assert.equal(enabled.canNext, false)
+  assert.throws(() => parseMedia({ ...basic, canPlay: true }, 3))
+  assert.throws(() => parseMedia({ ...basic, sessionId: 'a', canNext: 'true' }, 3))
+  assert.throws(() => parseMedia({ ...basic, hasSession: false, sessionId: 'a', canPlay: true }, 3))
+})
+
 const helper = resolve('resources/volume-helper/UsbDeck.VolumeHelper.exe')
+const compiler = join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+
+// A timeout test needs a silent command, not a responsive Windows media service.
+function timeoutFixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'usbdeck-media-timeout-'))
+  const executable = join(directory, 'SilentMedia.exe')
+  const source = join(directory, 'SilentMedia.cs')
+  writeFileSync(source, `using System;using System.Collections.Generic;using System.Web.Script.Serialization;
+class SilentMedia {
+static void Main(){Console.InputEncoding=new System.Text.UTF8Encoding(false);Console.OutputEncoding=new System.Text.UTF8Encoding(false);var json=new JavaScriptSerializer();int commands=0;string line;
+while((line=Console.ReadLine())!=null){var c=json.Deserialize<Dictionary<string,object>>(line);var type=(string)c["type"];
+if(type=="shutdown")return;if(type=="watch")continue;var id=(string)c["id"];
+if(type=="media_control"){if(++commands==1)continue;Console.WriteLine(json.Serialize(new{id=id,ok=false,error="Phiên media đã đổi."}));}
+else if(type=="get_media")Console.WriteLine(json.Serialize(new{id=id,ok=true,state=new{hasSession=false,title="",artist="",source="",playback="unknown"}}));
+else Console.WriteLine(json.Serialize(new{id=id,ok=true,state=new{supported=false,level=(object)null,monitor="Test"}}));
+}}}`)
+  const result = spawnSync(compiler, ['/nologo', '/target:exe', '/codepage:65001', '/reference:System.Web.Extensions.dll', '/out:' + executable, source],
+    { windowsHide: true, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  return { executable, clean() {
+    if (dirname(directory) === tmpdir() && basename(directory).startsWith('usbdeck-media-timeout-'))
+      rmSync(directory, { recursive: true, force: true })
+  } }
+}
+
+
+test(
+  'a media command timeout releases the request without killing the native pipe',
+  {
+    skip: process.platform !== 'win32' || !existsSync(compiler)
+  },
+  async (t) => {
+    const fixture = timeoutFixture()
+    const service = new SystemService(fixture.executable)
+    try {
+      await service.getMedia()
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      // A forged token makes this safe even if the helper processes the command later.
+      const rejected = assert.rejects(
+        service.controlMedia('stale-timeout-test', 'pause'),
+        /thời gian chờ media/
+      )
+      t.mock.timers.tick(7000)
+      await rejected
+      t.mock.timers.reset()
+      const state = await service.getBrightness()
+      assert.equal(typeof state.supported, 'boolean')
+      await assert.rejects(service.controlMedia('stale-retry-test', 'pause'), /phiên media/i)
+    } finally {
+      t.mock.timers.reset()
+      await service.close()
+      fixture.clean()
+    }
+  }
+)
 test(
   'native helper reads primary brightness and current GSMTC metadata, then shuts down',
   {
@@ -65,6 +151,15 @@ test(
       const media = await service.getMedia()
       assert.equal(typeof media.hasSession, 'boolean')
       assert.equal(typeof media.title, 'string')
+      assert.equal(typeof media.canPlay, 'boolean')
+      assert.ok(!media.hasSession || typeof media.sessionId === 'string')
+      const refreshed = await service.getMedia()
+      if (media.hasSession && refreshed.hasSession && media.source === refreshed.source)
+        assert.equal(refreshed.sessionId, media.sessionId, 'fresh broker snapshots preserve the selected app token')
+      await assert.rejects(
+        service.controlMedia('nonexistent-stale-session', 'pause'),
+        /phiên media/i
+      )
       await assert.rejects(service.setBrightness(-1), /0.*100/)
       await assert.rejects(service.setBrightness(101), /0.*100/)
     } finally {

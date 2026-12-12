@@ -32,7 +32,20 @@ data class ComputerVolume(val level: Int, val muted: Boolean, val revision: Long
 data class ComputerBrightness(val supported: Boolean, val level: Int?, val monitor: String,
     val reason: String?, val revision: Long)
 data class ComputerMedia(val hasSession: Boolean, val title: String, val artist: String,
-    val source: String, val playback: String, val revision: Long)
+    val source: String, val playback: String, val revision: Long,
+    val sessionId: String? = null, val canPlay: Boolean = false, val canPause: Boolean = false,
+    val canPrevious: Boolean = false, val canNext: Boolean = false,
+    val status: String = if (hasSession) { if (title.isBlank()) "missing_metadata" else "ready" } else "empty") {
+    fun supports(action: String): Boolean = hasSession && !sessionId.isNullOrBlank() && when (action) {
+        "play" -> canPlay
+        "pause" -> canPause
+        "previous" -> canPrevious
+        "next" -> canNext
+        else -> false
+    }
+}
+
+fun mediaControlKey(action: String): String = if (action == "play" || action == "pause") "play_pause" else action
 data class ButtonFeedback(val ok: Boolean, val message: String)
 
 data class UsbUiState(
@@ -54,6 +67,8 @@ data class UsbUiState(
     val settlingBrightness: Boolean = false,
     val media: ComputerMedia? = null,
     val mediaError: String? = null,
+    val mediaMessage: String? = null,
+    val pendingMediaControls: Set<String> = emptySet(),
     val buttons: List<QuickButton> = emptyList(),
     val pendingButtonIds: Set<String> = emptySet(),
     val actionMessage: String? = null,
@@ -72,6 +87,8 @@ data class UsbUiState(
             brightness.level != null && brightnessError == null
     val displayedBrightness: Int?
         get() = if (draggingBrightness || settlingBrightness) draftBrightness ?: brightness?.level else brightness?.level
+    fun canControlMedia(action: String): Boolean = connection == UsbConnectionState.CONNECTED &&
+        (mediaError == null || media?.status == "error") && media?.supports(action) == true && mediaControlKey(action) !in pendingMediaControls
 }
 
 /** UI state and timers run on the main thread; stale socket callbacks are ignored. */
@@ -114,6 +131,8 @@ class UsbDeckClient {
     private var flushBrightnessTask: Runnable? = null
     private data class ActionRequest(val buttonId: String, val label: String, val timer: Runnable)
     private val actionRequests = mutableMapOf<String, ActionRequest>()
+    private data class MediaRequest(val control: String, val sessionId: String, val timer: Runnable)
+    private val mediaRequests = mutableMapOf<String, MediaRequest>()
 
     fun connect() {
         if (disposed || !state.canConnect) return
@@ -418,6 +437,44 @@ class UsbDeckClient {
         lastBrightnessSendAt = 0L
     }
 
+    fun runMediaAction(expectedSessionId: String, action: String) {
+        if (disposed || state.connection != UsbConnectionState.CONNECTED) return
+        val control = mediaControlKey(action)
+        if (control in state.pendingMediaControls) return
+        // Use the token captured by the displayed Compose card, not a newly selected app.
+        if (expectedSessionId != state.media?.sessionId) {
+            state = state.copy(mediaMessage = "Phiên media đã đổi. Hãy thử lại.")
+            return
+        }
+        if (!state.canControlMedia(action)) {
+            state = state.copy(mediaMessage = "Phiên media không hỗ trợ thao tác này.")
+            return
+        }
+        val id = UUID.randomUUID().toString()
+        val timer = Runnable { finishMediaRequest(id, false, "Quá thời gian chờ media. Hãy thử lại.") }
+        mediaRequests[id] = MediaRequest(control, expectedSessionId, timer)
+        state = state.copy(pendingMediaControls = state.pendingMediaControls + control, mediaMessage = null)
+        val payload = JSONObject().put("type", "media_control").put("requestId", id)
+            .put("sessionId", expectedSessionId).put("action", action)
+        if (socket?.send(payload.toString()) != true) {
+            endConnection("Không gửi được lệnh media. Hãy kết nối USB lại.")
+            return
+        }
+        handler.postDelayed(timer, 8000)
+    }
+
+    private fun finishMediaRequest(id: String, ok: Boolean, error: String?) {
+        val request = mediaRequests.remove(id) ?: return
+        handler.removeCallbacks(request.timer)
+        state = state.copy(pendingMediaControls = state.pendingMediaControls - request.control,
+            mediaMessage = if (ok) null else error ?: "Không điều khiển được media. Hãy thử lại.")
+    }
+
+    private fun clearMediaWork() {
+        mediaRequests.values.forEach { handler.removeCallbacks(it.timer) }
+        mediaRequests.clear()
+    }
+
     private fun handleMessage(text: String) {
         if (text.length > MAX_LAYOUT_CHARS) {
             endConnection("Lỗi: phản hồi từ Windows quá dài.")
@@ -459,25 +516,45 @@ class UsbDeckClient {
             }
             "media_state" -> {
                 val hasSession = message.opt("hasSession")
+                val mediaStatus = message.opt("status")
                 val title = message.opt("title")
                 val artist = message.opt("artist")
                 val source = message.opt("source")
                 val playback = message.opt("playback")
                 val error = message.opt("error")
                 val revision = message.opt("revision")
-                if (hasSession !is Boolean || title !is String || title.length > 512 || artist !is String || artist.length > 256 ||
+                val rawSessionId = message.opt("sessionId")
+                val sessionId = if (rawSessionId == null || rawSessionId == JSONObject.NULL) null else rawSessionId as? String
+                val capabilities = listOf("canPlay", "canPause", "canPrevious", "canNext").map { message.opt(it) }
+                if ((mediaStatus != null && mediaStatus !in listOf("loading", "empty", "ready", "missing_metadata", "error")) ||
+                    hasSession !is Boolean || title !is String || title.length > 512 || artist !is String || artist.length > 256 ||
                     source !is String || source.length > 160 || playback !in listOf("playing", "paused", "stopped", "unknown") ||
-                    (error != null && error !is String) || (revision !is Int && revision !is Long)) {
+                    (error != null && error !is String) || (revision !is Int && revision !is Long) ||
+                    (rawSessionId != null && rawSessionId != JSONObject.NULL && (sessionId == null || sessionId.isBlank() || sessionId.length > 128)) ||
+                    capabilities.any { it != null && it !is Boolean } ||
+                    (capabilities.any { it == true } && (!hasSession || sessionId == null)) || (!hasSession && sessionId != null)) {
                     endConnection("Lỗi: trạng thái media sai định dạng.")
                     return
                 }
                 val version = (revision as Number).toLong()
                 if (version < 0 || version < lastMediaRevision) return
                 lastMediaRevision = version
-                state = state.copy(media = ComputerMedia(hasSession, title, artist, source, playback as String, version),
+                val sessionChanged = state.media?.sessionId != sessionId
+                val interrupted = sessionChanged && mediaRequests.isNotEmpty()
+                if (sessionChanged) clearMediaWork()
+                state = state.copy(media = ComputerMedia(hasSession, title, artist, source, playback as String, version,
+                    sessionId, capabilities[0] == true, capabilities[1] == true, capabilities[2] == true, capabilities[3] == true,
+                    mediaStatus as? String ?: if (error is String) "error" else if (!hasSession) "empty" else if (title.isBlank()) "missing_metadata" else "ready"),
+                    pendingMediaControls = if (sessionChanged) emptySet() else state.pendingMediaControls,
+                    mediaMessage = if (interrupted) "Phiên media đã đổi. Hãy thử lại." else state.mediaMessage,
                     mediaError = (error as? String)?.take(160))
             }
-            "media_error" -> state = state.copy(mediaError = (message.opt("error") as? String)?.take(160) ?: "Không đọc được media Windows.")
+            "media_error" -> {
+                clearMediaWork()
+                state = state.copy(media = state.media?.copy(canPlay = false, canPause = false, canPrevious = false, canNext = false),
+                    mediaError = (message.opt("error") as? String)?.take(160) ?: "Không đọc được media Windows.",
+                    pendingMediaControls = emptySet(), mediaMessage = null)
+            }
             "volume_state" -> {
                 val level = message.opt("level")
                 val muted = message.opt("muted")
@@ -524,6 +601,10 @@ class UsbDeckClient {
                     finishBrightnessRequest(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
                 }
+                if (mediaRequests.containsKey(requestId)) {
+                    finishMediaRequest(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
                 // Ignore late responses and responses intended for a different request.
                 if (requestId != pendingRequestId) return
                 resultTimeout?.let(handler::removeCallbacks)
@@ -544,6 +625,7 @@ class UsbDeckClient {
         actionRequests.clear()
         clearVolumeWork()
         clearBrightnessWork()
+        clearMediaWork()
         helloTimeout?.let(handler::removeCallbacks)
         resultTimeout?.let(handler::removeCallbacks)
         helloTimeout = null
@@ -553,12 +635,14 @@ class UsbDeckClient {
 
     private fun endConnection(message: String) {
         ++generation
+        val mediaInterrupted = mediaRequests.isNotEmpty()
         clearTimers()
         socket?.cancel()
         socket = null
         state = UsbUiState(
             connection = UsbConnectionState.LOST, message = message, volume = state.volume,
             brightness = state.brightness, media = state.media,
+            mediaMessage = if (mediaInterrupted) "Mất USB khi chờ media. Hãy thử lại." else state.mediaMessage,
             buttons = state.buttons,
             buttonFeedback = state.buttonFeedback + state.pendingButtonIds.associateWith { ButtonFeedback(false, "Mất kết nối khi chờ kết quả") },
             actionMessage = if (state.pendingButtonIds.isNotEmpty()) "Mất kết nối khi chờ kết quả. Kiểm tra Windows trước khi thử lại." else state.actionMessage

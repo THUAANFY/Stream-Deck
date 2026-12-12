@@ -1,0 +1,21 @@
+﻿# Chẩn đoán Media trước khi xây lại — 12/12/2026
+
+- Windows: `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()` trong chương trình thử độc lập vẫn ở `AsyncStatus.Started` sau 5 giây; chương trình RequestAsync thứ hai cũng timeout. Chưa tới bước liệt kê phiên hoặc đọc metadata. Không thể kết luận là không có phiên.
+- Helper đang chạy đúng file trong `desktop/resources/volume-helper/`, chế độ `--system-media`. stdout WebSocket có `media_state` với lỗi timeout; không bị lẫn log. Âm lượng 66%, độ sáng 76% vẫn đi qua hai kênh riêng.
+- Electron → Android: tên message `media_state`, mã phiên, metadata, playback, capabilities khớp. Android giải mã thành state và hiển thị đúng lỗi do Windows gửi. Điểm hỏng thực tế hiện tại nằm trước WebSocket, tại khởi tạo GSMTC.
+- Lỗi thiết kế trong reader cũ: chờ đồng bộ dưới cùng một lock; timeout metadata gọi Detach toàn bộ manager và trả trạng thái không có phiên, làm mất playback/capabilities; dữ liệu metadata cũ vẫn có thể được phát ra trước khi đọc lại phiên mới; mỗi timeout khởi tạo lại và hủy operation đang chờ.
+- Phương án mới: manager bất đồng bộ sống suốt vòng đời helper, snapshot không chặn; tách metadata khỏi playback/capabilities; mã thế hệ loại kết quả muộn; trạng thái loading/empty/ready/missing_metadata/error rõ ràng; cùng phiên cho hiển thị và điều khiển. Giữ kênh Media tách âm lượng/độ sáng.
+
+Nguồn API: https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmanager
+## Kết quả sau khi thay luồng
+
+- Tìm thấy `NPSMSvc_113910` (Now Playing Session Manager) của phiên đăng nhập hiện tại. Dịch vụ kẹt `StopPending`. Đã xác minh tiến trình host chỉ chứa dịch vụ này, khôi phục riêng host và đưa dịch vụ về Running. Sau đó probe độc lập chuyển từ `Started`/timeout sang `Completed`, ban đầu 0 phiên. Sau khi người dùng thoát/mở lại Chrome, Windows trả 1 phiên YouTube, đầy đủ tiêu đề/kênh, nguồn Google Chrome và Playing.
+- Reader mới giữ đúng một manager bất đồng bộ, không hủy RequestAsync chỉ vì quá hạn hiển thị; metadata có deadline riêng. Snapshot đọc ngay, listener + đối soát playback cập nhật trạng thái. Kết quả metadata kiểm tra mã thế hệ trước khi công bố. Metadata lỗi không xóa playback/capabilities; lỗi đọc playback không coi là danh sách rỗng.
+- Giao thức giữ `media_state`/`media_control`/`result`, bổ sung `status`: `loading`, `empty`, `ready`, `missing_metadata`, `error`. Trạng thái đầy đủ luôn có trên kết nối mới; chỉ broadcast khi payload thay đổi. Lệnh có sessionId + requestId và kiểm tra khả năng ngay trước thực thi. Media vẫn dùng tiến trình riêng, không chặn âm lượng/độ sáng.
+- Đã qua 38 kiểm tra desktop và build helper/typecheck/build; Android assembleDebug, unit test (30 ca) và 4 kiểm tra UI/client trên Samsung đều đạt. Các ca mô phỏng kiểm tra khởi tạo chậm, chọn giữa hai phiên, listener, metadata muộn/lỗi/thiếu tiêu đề và Next không hỗ trợ.
+- Samsung/YouTube thật: đã đọc được tiêu đề khi phát trước lúc kết nối; Play/Pause 93–188 ms trong các lần đo. Sau khi người dùng rút/cắm cáp thật (ADB transport mới 11), tạo lại reverse và chạy kiểm tra trên Samsung: nhận lại đúng tiêu đề, Pause/Play và kết nối lại đều đạt. Spotify và chuyển giữa hai ứng dụng phát thật chưa được thử; chọn giữa hai phiên đã được kiểm tra bằng backend mô phỏng.
+
+Tài liệu dịch vụ: https://learn.microsoft.com/windows/application-management/per-user-services-in-windows
+- Next từ Samsung: đã đổi nội dung và nhận tiêu đề mới. Khi Chrome tạm đóng phiên cũ trong lúc chuyển video, UI phản ánh trạng thái trống thực tế rồi nhận phiên mới; kiểm thử chờ phiên có metadata thay vì bắt nhầm khoảng chuyển tiếp. Previous bị khóa khi nội dung quảng cáo không hỗ trợ; sau khi phiên hỗ trợ lại, gửi `media_control previous` qua WebSocket đúng token nhận `result ok:true` từ Windows. Chưa xác nhận thao tác chạm Previous trên điện thoại làm chuyển nội dung; không suy diễn từ việc API chấp nhận.
+- Đổi playback bên ngoài USB bằng chương trình Windows riêng: Android cập nhật Pause rồi Playing; kiểm thử sự kiện trên Samsung đạt và khôi phục trạng thái ban đầu.
+- Đã xác minh lại độ sáng (76 → 71 → 76), âm lượng/tắt tiếng và bố cục 24 nút sau thay đổi Media. Lệnh nút File Explorer theo ID đã lưu qua WebSocket trả `ok:true`. Cấu hình nút gán không bị sửa.

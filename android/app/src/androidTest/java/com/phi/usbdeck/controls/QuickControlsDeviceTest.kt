@@ -206,24 +206,27 @@ class QuickControlsDeviceTest {
             }
         }
         compose.onNodeWithTag("volume-slider").performTouchInput {
-            down(Offset(width * 0.15f, height * 0.5f))
-            moveTo(Offset(width * 0.9f, height * 0.5f), delayMillis = 250)
+            down(Offset(width * 0.5f, height - 1f))
+            moveTo(Offset(width * 0.7f, 1f), delayMillis = 250)
         }
         compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
         compose.onNodeWithContentDescription("Trang 2").assertIsNotEnabled()
-        compose.runOnIdle { assertTrue(values.isNotEmpty()) }
+        compose.runOnIdle { assertEquals(0, values.first()); assertEquals(100, values.last()) }
         compose.onNodeWithTag("volume-slider").performTouchInput { up() }
         compose.runOnIdle { assertTrue(finished) }
         compose.onNodeWithTag("brightness-slider").performTouchInput {
-            down(Offset(width * 0.15f, height * 0.5f))
-            moveTo(Offset(width * 0.9f, height * 0.5f), delayMillis = 250)
+            down(Offset(width * 0.5f, height - 1f))
+            moveTo(Offset(width * 0.7f, 1f), delayMillis = 250)
         }
         compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
         compose.onNodeWithContentDescription("Trang 2").assertIsNotEnabled()
-        compose.runOnIdle { assertTrue(brightnessValues.isNotEmpty()) }
+        compose.runOnIdle { assertEquals(0, brightnessValues.first()); assertEquals(100, brightnessValues.last()) }
         compose.onNodeWithTag("brightness-slider").performTouchInput { up() }
         compose.runOnIdle { assertTrue(brightnessFinished) }
         compose.onNodeWithContentDescription("Trang 2").assertIsEnabled()
+        compose.onNodeWithTag("volume-slider").performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(37f)) }
+        compose.onNodeWithTag("brightness-slider").performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(63f)) }
+        compose.runOnIdle { assertEquals(37, values.last()); assertEquals(63, brightnessValues.last()) }
         compose.onNodeWithTag("deck-pager").performTouchInput {
             swipe(Offset(width * 0.9f, height * 0.96f), Offset(width * 0.1f, height * 0.96f), 350)
         }
@@ -247,14 +250,20 @@ class QuickControlsDeviceTest {
         compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithTag("volume-slider").assertIsDisplayed()
         val page = compose.onNodeWithTag("overview-page").getUnclippedBoundsInRoot()
-        val left = compose.onNodeWithTag("clock-media-panel").getUnclippedBoundsInRoot()
-        val system = compose.onNodeWithTag("system-panel").getUnclippedBoundsInRoot()
+        val clock = compose.onNodeWithTag("clock-card").getUnclippedBoundsInRoot()
+        val device = compose.onNodeWithTag("device-zone").getUnclippedBoundsInRoot()
+        val media = compose.onNodeWithTag("media-panel").getUnclippedBoundsInRoot()
+        val mixer = compose.onNodeWithTag("mixer-zone").getUnclippedBoundsInRoot()
         val volume = compose.onNodeWithTag("volume-panel").getUnclippedBoundsInRoot()
         val brightness = compose.onNodeWithTag("brightness-panel").getUnclippedBoundsInRoot()
         val battery = compose.onNodeWithTag("phone-battery").getUnclippedBoundsInRoot()
         val usb = compose.onNodeWithTag("overview-usb").getUnclippedBoundsInRoot()
-        assertTrue(left.right < system.left && volume.bottom < brightness.top)
-        assertTrue(battery.top >= left.bottom && usb.top >= system.bottom)
+        assertTrue(device.right < media.left && media.right < mixer.left)
+        assertTrue(volume.right < brightness.left)
+        assertEquals(volume.top.value, brightness.top.value, 0.6f)
+        assertEquals(volume.bottom.value, brightness.bottom.value, 0.6f)
+        assertTrue(clock.bottom < battery.top && battery.bottom < usb.top)
+        assertTrue(battery.left >= device.left && usb.right <= device.right)
         val dots = compose.onNodeWithTag("page-indicators").getUnclippedBoundsInRoot()
         for (tag in listOf("clock-panel", "media-panel", "volume-panel", "brightness-panel", "phone-battery", "overview-usb")) {
             val bounds = compose.onNodeWithTag(tag).assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -267,7 +276,7 @@ class QuickControlsDeviceTest {
         textNodes.forEach { node ->
             val layouts = mutableListOf<TextLayoutResult>()
             node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
-            layouts.forEach { assertTrue("Clipped text: ${it.layoutInput.text}", !it.hasVisualOverflow) }
+            layouts.forEach { assertTrue("Clipped text: '${it.layoutInput.text}', tag=${node.config.getOrNull(SemanticsProperties.TestTag)}", !it.hasVisualOverflow) }
         }
         compose.runOnIdle { state.value = state.value.copy(buttons = List(24) { QuickButton("compact-$it", "Nút $it", "app", it) }) }
         compose.onNodeWithContentDescription("Trang 2").performClick()
