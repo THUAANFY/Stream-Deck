@@ -40,19 +40,30 @@ import com.phi.usbdeck.ui.theme.DeckStyle
 import kotlinx.coroutines.delay
 
 @Composable
-fun QuickControls(state: UsbUiState, run: (String) -> Unit, modifier: Modifier = Modifier) {
+fun QuickControls(state: UsbUiState, run: (String) -> Unit, modifier: Modifier = Modifier,
+    headerHeight: Dp = 0.dp, headerSpacing: Dp = 0.dp, header: (@Composable (Modifier) -> Unit)? = null) {
     val buttons = remember(state.buttons) { state.buttons.sortedBy { it.order }.take(MAX_VISIBLE_BUTTONS) }
     BoxWithConstraints(modifier.testTag("quick-page")) {
-        val gap = if (maxHeight < 260.dp) 6.dp else 10.dp
-        // The shared header lives outside the pager. Each tile sits directly on the page background.
+        val reservedHeader = if (header != null) headerHeight else 0.dp
+        val reservedSpacing = if (header != null) headerSpacing else 0.dp
+        val gap = if (maxHeight - reservedHeader - reservedSpacing < 260.dp) 6.dp else 10.dp
+        val density = LocalDensity.current
+        // Share the grid's exact measured width with its header, including on height-limited screens.
+        val geometry = with(density) {
+            quickGridGeometry(constraints.maxWidth,
+                (constraints.maxHeight - reservedHeader.roundToPx() - reservedSpacing.roundToPx() - 4.dp.roundToPx() - 18.dp.roundToPx()).coerceAtLeast(0),
+                gap.roundToPx())
+        }
+        val side = with(density) { geometry.sidePx.toDp() }
+        val spacing = with(density) { geometry.gapPx.toDp() }
+        val gridWidth = with(density) { geometry.widthPx.toDp() }
+        val gridHeight = with(density) { geometry.heightPx.toDp() }
         Column(Modifier.fillMaxSize()) {
+            if (header != null) {
+                header(Modifier.width(gridWidth).height(reservedHeader).align(Alignment.CenterHorizontally))
+                Spacer(Modifier.height(reservedSpacing))
+            }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().testTag("quick-grid-area")) {
-                val density = LocalDensity.current
-                val geometry = quickGridGeometry(constraints.maxWidth, constraints.maxHeight, with(density) { gap.roundToPx() })
-                val side = with(density) { geometry.sidePx.toDp() }
-                val spacing = with(density) { geometry.gapPx.toDp() }
-                val gridWidth = with(density) { geometry.widthPx.toDp() }
-                val gridHeight = with(density) { geometry.heightPx.toDp() }
                 // All 24 slots share one pixel-sized square, even when no buttons are assigned.
                 Column(Modifier.size(gridWidth, gridHeight).align(Alignment.TopCenter).testTag("quick-grid")
                     .semantics { collectionInfo = CollectionInfo(QUICK_GRID_ROWS, QUICK_GRID_COLUMNS) },

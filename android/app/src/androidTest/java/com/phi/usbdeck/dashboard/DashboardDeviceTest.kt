@@ -53,7 +53,7 @@ class DashboardDeviceTest {
                 val rotation = compose.activity.windowManager.defaultDisplay.rotation
                 rotation == reverseRotation && compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             }
-            compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
+            compose.onNodeWithTag("clock-time").assertIsDisplayed()
             compose.onNodeWithTag("brightness-slider").assertIsDisplayed()
             val content = compose.onNodeWithTag("overview-page").fetchSemanticsNode().boundsInRoot
             val dots = compose.onNodeWithTag("page-indicators").fetchSemanticsNode().boundsInRoot
@@ -68,13 +68,15 @@ class DashboardDeviceTest {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
         compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
         compose.onNodeWithContentDescription("Trang 3").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
+        compose.onNodeWithTag("clock-time").assertIsDisplayed()
         compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithText("Mở Notepad").assertDoesNotExist()
         compose.onNodeWithTag("month-calendar").assertDoesNotExist()
         val today = LocalDate.now()
-        compose.onNodeWithText("${vietnameseWeekday(today)} · ${today.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))}",
-            useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText(vietnameseWeekday(today), useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("${today.dayOfMonth} tháng ${today.monthValue}, ${today.year}", useUnmergedTree = true).assertIsDisplayed()
+        val connect = compose.onNodeWithTag("connect-usb").fetchSemanticsNode().boundsInRoot
+        android.util.Log.i("UsbDeckLive", "CONNECT_POINT:${connect.center.x.toInt()},${connect.center.y.toInt()}")
         compose.onNodeWithTag("media-panel").assertIsDisplayed()
         compose.onNodeWithTag("brightness-slider").assertIsDisplayed()
         val indicators = compose.onNodeWithTag("page-indicators").fetchSemanticsNode().boundsInRoot

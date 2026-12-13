@@ -69,11 +69,21 @@ class OverviewDeviceTest {
         val usb = compose.onNodeWithTag("overview-usb").getUnclippedBoundsInRoot()
         assertTrue(originalCards.getValue("clock-card").bottom < battery.top && battery.bottom < usb.top)
         val dateBounds = compose.onNodeWithTag("clock-date").getUnclippedBoundsInRoot()
-        assertEquals(dateBounds.left.value, battery.left.value, 0.6f)
+        val clockBounds = originalCards.getValue("clock-card")
+        val timeBounds = compose.onNodeWithTag("clock-time").getUnclippedBoundsInRoot()
+        assertEquals(clockBounds.left.value, timeBounds.left.value, 0.6f)
         assertEquals(battery.left.value, usb.left.value, 0.6f)
-        assertTrue((battery.top - originalCards.getValue("clock-card").bottom).value in 12f..16f)
-        assertTrue((usb.top - battery.bottom).value in 6f..8f)
-        assertTrue(usb.bottom < device.bottom - 8.dp)
+        assertEquals(clockBounds.left.value, dateBounds.left.value, 0.6f)
+        assertEquals(clockBounds.left.value, battery.left.value, 0.6f)
+        assertTrue(dateBounds.top > timeBounds.bottom && dateBounds.bottom <= clockBounds.bottom)
+        assertTrue((battery.top - clockBounds.bottom).value >= 8f)
+        assertTrue((usb.top - battery.bottom).value in 4f..7f)
+        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
+        assertEquals(shortcuts.bottom.value, usb.bottom.value, 1f)
+        val batteryBar = compose.onNodeWithTag("battery-level").getUnclippedBoundsInRoot()
+        assertEquals(battery.left, batteryBar.left)
+        assertEquals(battery.right, batteryBar.right)
+        assertTrue(batteryBar.bottom < usb.top)
         val volumeCard = originalCards.getValue("volume-panel")
         val brightnessCard = originalCards.getValue("brightness-panel")
         assertTrue(volumeCard.right < brightnessCard.left)
@@ -123,40 +133,60 @@ class OverviewDeviceTest {
     }
 
     @Test fun dayChangeAndBothPagesKeepTheirFontsAndQuickGrid() {
-        val now = mutableStateOf(ZonedDateTime.parse("2026-12-11T23:59:00+07:00[Asia/Ho_Chi_Minh]"))
+        val now = mutableStateOf(ZonedDateTime.parse("2026-12-13T09:05:00+07:00[Asia/Ho_Chi_Minh]"))
         compose.setContent {
             USBDeckTheme {
                 Box(Modifier.fillMaxSize().padding(24.dp)) {
-                    ClockStrip(now.value, Modifier.size(180.dp, 90.dp))
+                    ClockStrip(now.value, Modifier.size(220.dp, 112.dp))
                 }
             }
         }
-        compose.onNodeWithText("Thứ Sáu · 11/12/2026", useUnmergedTree = true).assertIsDisplayed()
-        val lateHour = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithText("23:59", useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lateHour) }
-        assertEquals(DeckFonts.Heading, lateHour.single().layoutInput.style.fontFamily)
-        assertFalse(lateHour.single().hasVisualOverflow)
-        compose.runOnIdle { now.value = now.value.plusMinutes(1) }
-        compose.onNodeWithText("Thứ Bảy · 12/12/2026", useUnmergedTree = true).assertIsDisplayed()
-        val hour = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithText("00:00", useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(hour) }
-        assertEquals(DeckFonts.Heading, hour.single().layoutInput.style.fontFamily)
-        assertFalse(hour.single().hasVisualOverflow)
-        val date = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithTag("clock-date").onChild().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(date) }
-        assertEquals(DeckFonts.Content, date.single().layoutInput.style.fontFamily)
-        assertEquals(1, date.single().lineCount)
-        assertFalse(date.single().hasVisualOverflow)
-        val timeBounds = compose.onNodeWithText("00:00", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val dateBounds = compose.onNodeWithTag("clock-date").getUnclippedBoundsInRoot()
-        assertEquals(timeBounds.left.value, dateBounds.left.value, 0.6f)
-        assertTrue(dateBounds.bottom < timeBounds.top)
-        val accent = compose.onNodeWithTag("clock-accent").assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertEquals(2f, (accent.right - accent.left).value, 0.5f)
-        assertTrue((accent.bottom - accent.top).value in 28f..36f)
-        assertTrue(accent.left < timeBounds.left && accent.top >= dateBounds.bottom)
+        fun layoutFor(tag: String): TextLayoutResult {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithTag(tag, useUnmergedTree = true).onChild()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single()
+        }
+        compose.onNodeWithTag("clock-readout", useUnmergedTree = true).onChild().assertTextEquals("09:05")
+        compose.onNodeWithTag("clock-time").assertContentDescriptionEquals("9 giờ 05 phút")
+        compose.onNodeWithText("Chủ Nhật", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("13 tháng 12, 2026", useUnmergedTree = true).assertIsDisplayed()
+        val time = layoutFor("clock-readout")
+        assertEquals(DeckFonts.Heading, time.layoutInput.style.fontFamily)
+        assertTrue("Numeric font: ${time.layoutInput.style.fontSize}", time.layoutInput.style.fontSize.value in 44f..56f)
+        assertEquals(DeckStyle.Text, time.layoutInput.style.color)
+        for (tag in listOf("clock-weekday", "clock-date")) {
+            val layout = layoutFor(tag)
+            assertEquals(DeckFonts.Content, layout.layoutInput.style.fontFamily)
+            assertFalse(layout.hasVisualOverflow)
+        }
+        val panel = compose.onNodeWithTag("clock-panel").getUnclippedBoundsInRoot()
+        val timeBounds = compose.onNodeWithTag("clock-time").getUnclippedBoundsInRoot()
+        val weekday = compose.onNodeWithTag("clock-weekday").getUnclippedBoundsInRoot()
+        val date = compose.onNodeWithTag("clock-date").getUnclippedBoundsInRoot()
+        assertEquals(panel.left, weekday.left)
+        assertEquals(weekday.left, timeBounds.left)
+        assertEquals(timeBounds.left, date.left)
+        assertTrue(weekday.bottom < timeBounds.top && timeBounds.bottom < date.top && date.bottom <= panel.bottom)
+        for (tag in listOf("clock-date-divider", "clock-decoration", "clock-arc", "clock-hour", "clock-minute")) {
+            compose.onNodeWithTag(tag).assertDoesNotExist()
+        }
+        for ((hour, minute) in listOf(23 to 59, 0 to 0)) {
+            compose.runOnIdle { now.value = now.value.withHour(hour).withMinute(minute) }
+            compose.onNodeWithTag("clock-readout", useUnmergedTree = true).onChild()
+                .assertTextEquals("%02d:%02d".format(hour, minute))
+            assertFalse(layoutFor("clock-readout").hasVisualOverflow)
+            assertEquals(time.layoutInput.style.fontSize, layoutFor("clock-readout").layoutInput.style.fontSize)
+        }
+        for (day in listOf(3, 20)) {
+            compose.runOnIdle { now.value = now.value.withDayOfMonth(day) }
+            compose.onNodeWithText("$day tháng 12, 2026", useUnmergedTree = true).assertIsDisplayed()
+            assertFalse(layoutFor("clock-date").hasVisualOverflow)
+        }
+        compose.runOnIdle { now.value = now.value.plusMonths(1) }
+        compose.onNodeWithText("20 tháng 1, 2027", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(date, compose.onNodeWithTag("clock-date").getUnclippedBoundsInRoot())
     }
-
     @Test fun bothPagesUseSharedGreenPaletteAndQuickControlsRetainTheirFonts() {
         compose.setContent {
             USBDeckTheme {
@@ -197,6 +227,15 @@ class OverviewDeviceTest {
         compose.onNodeWithTag("battery-percent").onChild().assertTextEquals("100%")
         compose.onNodeWithText("Đã cắm nguồn", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(percent, compose.onNodeWithTag("battery-percent").getUnclippedBoundsInRoot())
+        val track = compose.onNodeWithTag("battery-level").getUnclippedBoundsInRoot()
+        assertEquals(track, compose.onNodeWithTag("battery-fill").getUnclippedBoundsInRoot())
+        compose.runOnIdle { battery.value = PhoneBattery(0, ChargingState.NOT_CHARGING) }
+        compose.onNodeWithTag("battery-percent").onChild().assertTextEquals("0%")
+        compose.onNodeWithTag("battery-fill").assertDoesNotExist()
+        compose.runOnIdle { battery.value = PhoneBattery() }
+        compose.onNodeWithTag("battery-percent").onChild().assertTextEquals("—")
+        compose.onNodeWithTag("battery-fill").assertDoesNotExist()
+        assertEquals(track, compose.onNodeWithTag("battery-level").getUnclippedBoundsInRoot())
         compose.onNodeWithTag("connect-usb").performClick()
         compose.runOnIdle { assertTrue(connected); usb.value = usb.value.copy(connection = UsbConnectionState.CONNECTED) }
         assertEquals(usbBounds, compose.onNodeWithTag("overview-usb").getUnclippedBoundsInRoot())

@@ -246,7 +246,7 @@ class QuickControlsDeviceTest {
                 }
             }
         }
-        compose.onNodeWithContentDescription("Đồng hồ").assertIsDisplayed()
+        compose.onNodeWithTag("clock-time").assertIsDisplayed()
         compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithTag("volume-slider").assertIsDisplayed()
         val page = compose.onNodeWithTag("overview-page").getUnclippedBoundsInRoot()

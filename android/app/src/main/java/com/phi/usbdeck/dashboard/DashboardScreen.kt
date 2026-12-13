@@ -46,13 +46,14 @@ fun DashboardScreen(
             verticalArrangement = Arrangement.spacedBy(gap)) {
             HorizontalPager(state = pager,
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("deck-pager"),
-                beyondViewportPageCount = 1, userScrollEnabled = !sliderLocked, key = { it }) { page ->
+                pageSpacing = 14.dp, beyondViewportPageCount = 1, userScrollEnabled = !sliderLocked, key = { it }) { page ->
                 if (page == 0) OverviewPage(state, onConnect, onVolumeChange, onVolumeChangeFinished,
                     onToggleMute, onBrightnessChange, onBrightnessChangeFinished, onMediaAction, onWindowsShortcut, { sliderTouched = it })
-                else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                else Box(Modifier.fillMaxSize().testTag("quick-controls-page")) {
                     val title = if (state.buttons.size > MAX_VISIBLE_BUTTONS) "Điều khiển nhanh · $MAX_VISIBLE_BUTTONS/${state.buttons.size}" else "Điều khiển nhanh"
-                    ConnectionHeader(title, state, onConnect, Modifier.fillMaxWidth().height(if (compact) 32.dp else 40.dp))
-                    QuickControls(state, onRunAction, Modifier.weight(1f).fillMaxWidth())
+                    QuickControls(state, onRunAction, Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                        headerHeight = if (compact) 32.dp else 40.dp, headerSpacing = gap,
+                        header = { headerModifier -> ConnectionHeader(title, state, onConnect, headerModifier) })
                 }
             }
             DeckPageNavigation(pager, enabled = !sliderLocked, compact = compact,
@@ -73,22 +74,25 @@ private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -
             Row(Modifier.fillMaxSize().padding(pad), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 BoxWithConstraints(Modifier.weight(0.28f).fillMaxHeight().testTag("device-zone")) {
                     val topPadding = minOf(if (compact) 10.dp else 14.dp, maxHeight * 0.06f)
-                    val bodyHeight = (maxHeight - topPadding).coerceAtLeast(1.dp)
-                    val batteryHeight = minOf(28.dp, bodyHeight * 0.16f)
+                    // Match the neighbouring shortcut row's bottom inset; spare height separates
+                    // the clock from device status instead of pushing either group outside the board.
+                    val bottomPadding = minOf(10.dp, maxHeight * 0.05f)
+                    val bodyHeight = (maxHeight - topPadding - bottomPadding).coerceAtLeast(1.dp)
+                    val batteryHeight = minOf(38.dp, bodyHeight * 0.22f)
                     val usbHeight = minOf(30.dp, bodyHeight * 0.17f)
-                    val clockGap = minOf(14.dp, bodyHeight * 0.09f)
-                    val statusGap = minOf(7.dp, bodyHeight * 0.045f)
-                    val trailingSpace = minOf(12.dp, bodyHeight * 0.08f)
-                    val clockBudget = (bodyHeight - batteryHeight - usbHeight - clockGap - statusGap - trailingSpace).coerceAtLeast(1.dp)
+                    val statusGap = minOf(6.dp, bodyHeight * 0.035f)
+                    val minimumClockGap = minOf(12.dp, bodyHeight * 0.06f)
+                    val clockHeight = minOf(112.dp,
+                        (bodyHeight - batteryHeight - usbHeight - statusGap - minimumClockGap).coerceAtLeast(1.dp))
                     Column(Modifier.fillMaxSize().padding(horizontal = if (compact) 6.dp else 12.dp)
-                        .padding(top = topPadding)) {
-                        Box(Modifier.fillMaxWidth().heightIn(max = clockBudget).testTag("clock-card")) {
-                            ClockWidget(Modifier.fillMaxWidth())
+                        .padding(top = topPadding, bottom = bottomPadding)) {
+                        Box(Modifier.fillMaxWidth().height(clockHeight).testTag("clock-card")) {
+                            ClockWidget(Modifier.fillMaxSize())
                         }
-                        Spacer(Modifier.height(clockGap))
-                        PhoneBatteryWidget(Modifier.padding(start = ClockTextInset).fillMaxWidth().height(batteryHeight))
+                        Spacer(Modifier.weight(1f))
+                        PhoneBatteryWidget(Modifier.fillMaxWidth().height(batteryHeight))
                         Spacer(Modifier.height(statusGap))
-                        UsbStatus(state, connect, Modifier.padding(start = ClockTextInset).fillMaxWidth().height(usbHeight))
+                        UsbStatus(state, connect, Modifier.fillMaxWidth().height(usbHeight))
                     }
                 }
                 MediaWidget(state, Modifier.weight(0.40f).fillMaxHeight(), mediaAction, contentPadding = if (compact) 2.dp else 6.dp,
