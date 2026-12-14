@@ -36,10 +36,12 @@ else
 function createWindow(): void {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
-    width: 900,
-    height: 670,
+    width: 1280,
+    height: 820,
+    minWidth: 480,
+    minHeight: 480,
     title: 'USB Deck',
-    backgroundColor: '#121212',
+    backgroundColor: '#0B0E0C',
     show: false,
     autoHideMenuBar: true,
     ...(process.platform === 'linux' ? { icon } : {}),

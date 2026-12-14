@@ -1,7 +1,18 @@
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
+import { Check, FolderOpen, ImageOff, ImagePlus, X } from 'lucide-react'
 import { actionDescription, linkError } from '../../../shared/buttons'
 import type { ButtonDraft } from '../../../shared/buttons'
 import ButtonArtwork from './ButtonArtwork'
+import FieldSelect from './FieldSelect'
+
+const ActionTypes = [
+  { value: 'link', label: 'Mở liên kết' },
+  { value: 'application', label: 'Mở phần mềm' }
+] as const
+const SoftwareTypes = [
+  { value: 'custom', label: 'Ứng dụng trên máy' },
+  { value: 'explorer', label: 'File Explorer' }
+] as const
 
 interface Props {
   initial: ButtonDraft
@@ -24,6 +35,13 @@ export default function ButtonEditor({
   onSave,
   onCancel
 }: Props): React.JSX.Element {
+  const id = useId()
+  const nameId = `${id}-name`
+  const actionId = `${id}-action`
+  const form = useRef<HTMLFormElement>(null)
+  const interacted = useRef({ name: false, action: false })
+  const [touched, setTouched] = useState({ name: false, action: false })
+  const [submitted, setSubmitted] = useState(false)
   const [draft, setDraft] = useState<ButtonDraft>(initial)
   const [preview, setPreview] = useState(initialImage)
   const [choosing, setChoosing] = useState(false)
@@ -48,6 +66,9 @@ export default function ButtonEditor({
         ? 'Chọn file .exe hoặc shortcut .lnk của ứng dụng.'
         : undefined
 
+  const nameMessage = touched.name || submitted ? nameError : undefined
+  const actionMessage = touched.action || submitted ? actionError : undefined
+
   const choose = async (image: boolean): Promise<void> => {
     setChoosing(true)
     setPickerError(undefined)
@@ -60,6 +81,7 @@ export default function ButtonEditor({
           setPreview(result.value.preview)
         }
       } else {
+        setTouched((current) => ({ ...current, action: true }))
         const result = await window.api.buttons.selectExecutable()
         if (!result.ok) setPickerError(result.error)
         else if (result.value)
@@ -74,155 +96,194 @@ export default function ButtonEditor({
 
   return (
     <form
+      ref={form}
       className="button-editor"
+      aria-label={editing ? 'Sửa nút' : 'Thêm nút'}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!nameError && !actionError && !locked) void onSave(draft)
+        if (locked) return
+        setSubmitted(true)
+        if (!nameError && !actionError) void onSave(draft)
+        else
+          requestAnimationFrame(() =>
+            form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+          )
       }}
     >
-      <h3>{editing ? 'Sửa nút' : 'Thêm nút'}</h3>
-      <label>
-        Tên nút
-        <input
-          value={draft.label}
-          maxLength={60}
-          autoFocus
-          disabled={locked}
-          onChange={(event) => update({ ...draft, label: event.target.value })}
-          aria-invalid={!!nameError}
-          aria-describedby="button-name-error"
-        />
-        {nameError && (
-          <small id="button-name-error" className="field-error">
-            {nameError}
-          </small>
-        )}
-      </label>
-      <div className="image-picker">
-        <ButtonArtwork code={draft.icon} imageData={preview} size={72} />
-        <div className="image-picker-actions">
-          <span>
-            Ảnh icon <small>(tùy chọn)</small>
+      <div className="editor-fields">
+        <div className="image-picker">
+          <span className="editor-artwork">
+            <ButtonArtwork code={draft.icon} imageData={preview} size={52} />
           </span>
-          <div className="form-actions">
-            <button type="button" disabled={locked} onClick={() => void choose(true)}>
-              {draft.imageRef ? 'Đổi ảnh' : 'Chọn ảnh'}
-            </button>
-            {draft.imageRef && (
-              <button
-                type="button"
-                disabled={locked}
-                onClick={() => {
-                  update({ ...draft, imageRef: undefined })
-                  setPreview(undefined)
-                }}
-              >
-                Xóa ảnh
+          <div className="image-picker-actions">
+            <span>
+              Ảnh icon <small>(tùy chọn)</small>
+            </span>
+            <div className="form-actions">
+              <button type="button" disabled={locked} onClick={() => void choose(true)}>
+                <ImagePlus size={15} /> {draft.imageRef ? 'Đổi ảnh' : 'Chọn ảnh'}
               </button>
+              {draft.imageRef && (
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={() => {
+                    update({ ...draft, imageRef: undefined })
+                    setPreview(undefined)
+                  }}
+                >
+                  <ImageOff size={15} /> Xóa ảnh
+                </button>
+              )}
+            </div>
+            <small>PNG, JPG hoặc WebP · tối đa 8 MB</small>
+          </div>
+        </div>
+        <div className="field-group">
+          <label htmlFor={nameId}>Tên nút</label>
+          <input
+            id={nameId}
+            aria-label="Tên nút"
+            placeholder="Ví dụ: YouTube"
+            value={draft.label}
+            maxLength={60}
+            autoFocus
+            disabled={locked}
+            onPointerDown={() => {
+              interacted.current.name = true
+            }}
+            onKeyDown={() => {
+              interacted.current.name = true
+            }}
+            onChange={(event) => {
+              setTouched((current) => ({ ...current, name: true }))
+              update({ ...draft, label: event.target.value })
+            }}
+            onBlur={() => {
+              if (interacted.current.name) setTouched((current) => ({ ...current, name: true }))
+            }}
+            aria-invalid={!!nameMessage}
+            aria-describedby={nameMessage ? `${nameId}-error` : undefined}
+          />
+          {nameMessage && (
+            <small id={`${nameId}-error`} className="field-error" role="alert">
+              {nameMessage}
+            </small>
+          )}
+        </div>
+        <div className="field-group">
+          <label htmlFor={`${id}-kind`}>Loại hành động</label>
+          <FieldSelect
+            id={`${id}-kind`}
+            label="Loại hành động"
+            options={ActionTypes}
+            placeholder="Giữ hành động cũ"
+            value={kind}
+            disabled={locked}
+            onChange={(value) => {
+              setTouched((current) => ({ ...current, action: false }))
+              update({
+                ...draft,
+                icon: value === 'link' ? 'browser' : 'app',
+                action:
+                  value === 'link' ? { type: 'link', url: '' } : { type: 'application', path: '' }
+              })
+            }}
+          />
+        </div>
+        {legacy && (
+          <p className="helper-text">
+            Nút cũ: {actionDescription(draft.action)}. Hành động này được giữ cho đến khi bạn chọn
+            loại mới.
+          </p>
+        )}
+        {draft.action.type === 'link' && (
+          <div className="field-group action-fields">
+            <label htmlFor={actionId}>URL</label>
+            <input
+              id={actionId}
+              aria-label="URL"
+              type="text"
+              inputMode="url"
+              value={draft.action.url}
+              maxLength={2048}
+              placeholder="https://www.youtube.com/"
+              disabled={locked}
+              onChange={(event) => {
+                setTouched((current) => ({ ...current, action: true }))
+                update({ ...draft, action: { type: 'link', url: event.target.value } })
+              }}
+              onBlur={() => setTouched((current) => ({ ...current, action: true }))}
+              aria-invalid={!!actionMessage}
+              aria-describedby={actionMessage ? `${actionId}-error` : undefined}
+            />
+            {actionMessage && (
+              <small id={`${actionId}-error`} className="field-error" role="alert">
+                {actionMessage}
+              </small>
             )}
           </div>
-          <small>PNG, JPG hoặc WebP · tối đa 8 MB</small>
-        </div>
-      </div>
-      <label>
-        Loại hành động
-        <select
-          value={kind}
-          disabled={locked}
-          onChange={(event) =>
-            update({
-              ...draft,
-              icon: event.target.value === 'link' ? 'browser' : 'app',
-              action:
-                event.target.value === 'link'
-                  ? { type: 'link', url: '' }
-                  : { type: 'application', path: '' }
-            })
-          }
-        >
-          {legacy && (
-            <option value="" disabled hidden>
-              Giữ hành động cũ
-            </option>
-          )}
-          <option value="link">Mở liên kết</option>
-          <option value="application">Mở phần mềm</option>
-        </select>
-      </label>
-      {legacy && (
-        <p className="helper-text">
-          Nút cũ: {actionDescription(draft.action)}. Hành động này được giữ cho đến khi bạn chọn
-          loại mới.
-        </p>
-      )}
-      {draft.action.type === 'link' && (
-        <label>
-          URL
-          <input
-            type="text"
-            inputMode="url"
-            value={draft.action.url}
-            maxLength={2048}
-            placeholder="https://www.youtube.com/"
-            disabled={locked}
-            onChange={(event) =>
-              update({ ...draft, action: { type: 'link', url: event.target.value } })
-            }
-            aria-invalid={!!actionError}
-            aria-describedby="button-action-error"
-          />
-        </label>
-      )}
-      {kind === 'application' && (
-        <>
-          <label>
-            Phần mềm
-            <select
-              disabled={locked}
-              value={draft.action.type === 'explorer' ? 'explorer' : 'custom'}
-              onChange={(event) =>
-                update({
-                  ...draft,
-                  icon: event.target.value === 'explorer' ? 'folder' : 'app',
-                  action:
-                    event.target.value === 'explorer'
-                      ? { type: 'explorer' }
-                      : { type: 'application', path: '' }
-                })
-              }
-            >
-              <option value="custom">Ứng dụng trên máy</option>
-              <option value="explorer">File Explorer</option>
-            </select>
-          </label>
-          {draft.action.type === 'application' && (
-            <div className="path-choice">
-              <span className="chosen-file" title={draft.action.path}>
-                {draft.action.path.split(/[\\/]/).pop() || 'Chưa chọn ứng dụng'}
-              </span>
-              <button type="button" disabled={locked} onClick={() => void choose(false)}>
-                Chọn ứng dụng
-              </button>
+        )}
+        {kind === 'application' && (
+          <div className="software-fields">
+            <div className="field-group">
+              <label htmlFor={`${id}-software`}>Phần mềm</label>
+              <FieldSelect
+                id={`${id}-software`}
+                label="Phần mềm"
+                options={SoftwareTypes}
+                disabled={locked}
+                value={draft.action.type === 'explorer' ? 'explorer' : 'custom'}
+                onChange={(value) =>
+                  update({
+                    ...draft,
+                    icon: value === 'explorer' ? 'folder' : 'app',
+                    action:
+                      value === 'explorer'
+                        ? { type: 'explorer' }
+                        : { type: 'application', path: '' }
+                  })
+                }
+              />
             </div>
-          )}
-        </>
-      )}
-      {actionError && (
-        <p id="button-action-error" className="field-error" role="alert">
-          {actionError}
-        </p>
-      )}
-      {(error || pickerError) && (
-        <p className="field-error" role="alert">
-          {error || pickerError}
-        </p>
-      )}
-      <div className="form-actions">
-        <button className="primary" type="submit" disabled={locked || !!nameError || !!actionError}>
-          {busy ? 'Đang lưu…' : 'Lưu'}
+            {draft.action.type === 'application' && (
+              <div className="path-choice field-group">
+                <span className="chosen-file" title={draft.action.path}>
+                  {draft.action.path.split(/[\\/]/).pop() || 'Chưa chọn ứng dụng'}
+                </span>
+                <button
+                  type="button"
+                  className="field-control"
+                  disabled={locked}
+                  aria-invalid={!!actionMessage}
+                  aria-describedby={actionMessage ? `${actionId}-error` : undefined}
+                  onClick={() => void choose(false)}
+                >
+                  <FolderOpen size={15} /> Chọn ứng dụng
+                </button>
+                {actionMessage && (
+                  <small id={`${actionId}-error`} className="field-error" role="alert">
+                    {actionMessage}
+                  </small>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="editor-feedback" id="button-form-error" aria-live="polite">
+        {(error || pickerError) && (
+          <p className="field-error" role="alert">
+            {error || pickerError}
+          </p>
+        )}
+      </div>
+      <div className="form-actions editor-save-actions">
+        <button className="primary" type="submit" disabled={locked}>
+          <Check size={17} /> {busy ? 'Đang lưu…' : 'Lưu'}
         </button>
         <button type="button" disabled={locked} onClick={onCancel}>
-          Hủy
+          <X size={16} /> Hủy
         </button>
       </div>
     </form>

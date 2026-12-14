@@ -1,4 +1,5 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Cable, CircleAlert, Usb } from 'lucide-react'
 import type { UsbStatus } from '../../shared/usb'
 import ButtonManager from './components/ButtonManager'
 
@@ -33,17 +34,24 @@ function App(): React.JSX.Element {
   }[status.state]
 
   return (
-    <main>
+    <main className="app-shell">
       <header className="app-header">
-        <div>
+        <div className="app-brand">
+          <span className="brand-mark" aria-hidden="true">
+            <Cable size={23} />
+          </span>
           <h1>USB Deck</h1>
-          <p>Ứng dụng Windows đã sẵn sàng</p>
         </div>
-        <p className="connection-status" role="status">
-          {label}
+        <p className={`connection-status ${status.state}`} role="status">
+          {status.state === 'error' ? <CircleAlert size={17} /> : <Usb size={17} />}
+          <span>{label}</span>
         </p>
       </header>
-      {status.message && <p>{status.message}</p>}
+      {status.message && (
+        <p className="connection-message" role="status">
+          {status.message}
+        </p>
+      )}
       <ButtonManager />
     </main>
   )
