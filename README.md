@@ -2,7 +2,17 @@
 
 Hai app chạy cục bộ qua cáp USB, dùng ADB reverse + WebSocket tại `127.0.0.1:8765`. Tạo nút mở liên kết hoặc phần mềm trên Windows, chọn ảnh icon riêng rồi bấm trên Android. Tổng quan gồm đồng hồ, media Windows, âm lượng, độ sáng màn hình chính và pin điện thoại. Trang Điều khiển nhanh giữ lưới 24 vị trí, gồm nút đã gán và ô giữ chỗ. Lịch tháng đã được bỏ khỏi giao diện. Công cụ và thư viện đều miễn phí.
 
-## Cấu trúc
+## Thư viện Nhạc
+
+Windows có hai tab: **Điều khiển nhanh** giữ nguyên mọi nút cũ (kể cả URL), và **Nhạc** là thư viện liên kết độc lập, ban đầu trống. Bấm **Thêm nhạc**, nhập tên, URL HTTP/HTTPS và chọn ảnh PNG/JPG/WebP nếu muốn. Có thể sửa, xóa và đổi thứ tự trong tab Nhạc; danh sách dài được phân trang theo chiều cao cửa sổ.
+
+Android có ba trang **Tổng quan · Điều khiển nhanh · Nhạc**. Trang Nhạc dùng thẻ và nút chuyển nhóm, không cuộn dọc. Chạm thẻ để mở liên kết bằng trình duyệt mặc định trên Windows; mất USB vẫn giữ thư viện nhưng khóa thao tác. Phạm vi chỉ mở liên kết, không đăng nhập hoặc tự phát nhạc.
+
+Cấu hình Nhạc lưu riêng ở `app.getPath('userData')/music.json`, tối đa 64 mục, ID bắt đầu bằng `music-`. Ảnh gốc và thumbnail được sao chép vào `music-icons/`; di chuyển ảnh nguồn không làm mất icon. File `buttons.json`, ảnh và thứ tự nút cũ không bị chuyển đổi. Nhạc không chiếm 24 ô Điều khiển nhanh.
+
+WebSocket gửi `music_layout` với `items` gồm `id`, `label`, `order`, `source`, `icon` và `imageData` tùy chọn ngay khi kết nối và sau khi lưu. Android gửi `{"type":"open_music","requestId":"...","musicId":"..."}`; Windows tra ID trong kho Nhạc riêng rồi trả `result`. URL đích luôn ở Windows. Link chia sẻ có tham số được giữ sau khi bỏ khoảng trắng hai đầu.
+
+## Cấu trúc mã nguồn
 
 ```text
 desktop/src/main/button-store.ts       Kiểm tra, lưu JSON và giữ ID nút

@@ -9,6 +9,8 @@ import androidx.compose.runtime.setValue
 import com.phi.usbdeck.controls.QuickButton
 import com.phi.usbdeck.controls.MAX_LAYOUT_CHARS
 import com.phi.usbdeck.controls.validateLayout
+import com.phi.usbdeck.controls.MusicShortcut
+import com.phi.usbdeck.controls.validateMusicLibrary
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -76,7 +78,11 @@ data class UsbUiState(
     val buttons: List<QuickButton> = emptyList(),
     val pendingButtonIds: Set<String> = emptySet(),
     val actionMessage: String? = null,
-    val buttonFeedback: Map<String, ButtonFeedback> = emptyMap()
+    val buttonFeedback: Map<String, ButtonFeedback> = emptyMap(),
+    val music: List<MusicShortcut> = emptyList(),
+    val pendingMusicIds: Set<String> = emptySet(),
+    val musicFeedback: Map<String, ButtonFeedback> = emptyMap(),
+    val musicMessage: String? = null
 ) {
     val canConnect: Boolean
         get() = connection == UsbConnectionState.DISCONNECTED || connection == UsbConnectionState.LOST
@@ -138,6 +144,7 @@ class UsbDeckClient {
     private var flushBrightnessTask: Runnable? = null
     private data class ActionRequest(val buttonId: String, val label: String, val timer: Runnable)
     private val actionRequests = mutableMapOf<String, ActionRequest>()
+    private val musicRequests = mutableMapOf<String, ActionRequest>()
     private data class MediaRequest(val control: String, val sessionId: String, val timer: Runnable,
         val expectedPlayback: String?, val startingRevision: Long, var accepted: Boolean = false,
         var confirmed: Boolean = false)
@@ -154,7 +161,7 @@ class UsbDeckClient {
         socket?.cancel()
         socket = null
         val token = ++generation
-        state = UsbUiState(connection = UsbConnectionState.CONNECTING, buttons = state.buttons)
+        state = UsbUiState(connection = UsbConnectionState.CONNECTING, buttons = state.buttons, music = state.music)
         helloTimeout = Runnable {
             if (token == generation) {
                 endConnection("Không nhận được hello. Kiểm tra desktop và ADB reverse rồi kết nối lại.")
@@ -265,6 +272,51 @@ class UsbDeckClient {
             finishAction(id, false, "Nút đã bị xóa trên Windows.")
         }
         state = state.copy(buttons = buttons, buttonFeedback = state.buttonFeedback.filterKeys { it in ids })
+    }
+
+    fun openMusic(musicId: String) {
+        if (disposed || state.connection != UsbConnectionState.CONNECTED || musicId in state.pendingMusicIds) return
+        val item = state.music.find { it.id == musicId } ?: return
+        if (musicRequests.size >= 16) { state = state.copy(musicMessage = "Đang mở nhạc. Hãy chờ kết quả."); return }
+        val id = UUID.randomUUID().toString()
+        val timer = Runnable { finishMusic(id, false, "Quá thời gian chờ. Hãy thử lại.") }
+        musicRequests[id] = ActionRequest(musicId, item.label, timer)
+        state = state.copy(pendingMusicIds = state.pendingMusicIds + musicId,
+            musicFeedback = state.musicFeedback - musicId, musicMessage = "Đang mở ${item.label}…")
+        val payload = JSONObject().put("type", "open_music").put("requestId", id).put("musicId", musicId)
+        if (socket?.send(payload.toString()) != true) {
+            endConnection("Không gửi được lệnh mở nhạc. Hãy kết nối USB lại."); return
+        }
+        handler.postDelayed(timer, 8000)
+    }
+
+    private fun finishMusic(id: String, ok: Boolean, error: String?) {
+        val request = musicRequests.remove(id) ?: return
+        handler.removeCallbacks(request.timer)
+        state = state.copy(pendingMusicIds = state.pendingMusicIds - request.buttonId,
+            musicFeedback = state.musicFeedback + (request.buttonId to ButtonFeedback(ok, error ?: "Đã mở liên kết")),
+            musicMessage = if (ok) "Đã mở: ${request.label}" else "${request.label}: ${error ?: "Không mở được liên kết."}")
+    }
+
+    private fun receiveMusic(message: JSONObject) {
+        val items = try {
+            val array = message.getJSONArray("items")
+            require(array.length() <= 64)
+            validateMusicLibrary((0 until array.length()).map { index ->
+                val item = array.getJSONObject(index)
+                val id = item.opt("id"); val label = item.opt("label"); val source = item.opt("source")
+                val order = item.opt("order"); val image = item.opt("imageData")
+                require(id is String && label is String && source is String && order is Int && (image == null || image is String))
+                MusicShortcut(id, label, source, order, image as? String)
+            })
+        } catch (_: Exception) {
+            state = state.copy(musicMessage = "Thư viện nhạc từ Windows không hợp lệ. Hãy lưu lại."); return
+        }
+        val ids = items.map { it.id }.toSet()
+        musicRequests.filterValues { it.buttonId !in ids }.keys.toList().forEach {
+            finishMusic(it, false, "Nhạc đã bị xóa trên Windows.")
+        }
+        state = state.copy(music = items, musicFeedback = state.musicFeedback.filterKeys { it in ids })
     }
 
     fun changeVolume(level: Int) {
@@ -533,6 +585,7 @@ class UsbDeckClient {
             return
         }
         when (message.opt("type")) {
+            "music_layout" -> if (state.connection == UsbConnectionState.CONNECTED) receiveMusic(message)
             "button_layout" -> if (state.connection == UsbConnectionState.CONNECTED) receiveLayout(message)
             "brightness_state" -> {
                 val supported = message.opt("supported")
@@ -637,7 +690,7 @@ class UsbDeckClient {
                 if (state.connection == UsbConnectionState.CONNECTING) {
                     helloTimeout?.let(handler::removeCallbacks)
                     helloTimeout = null
-                    state = UsbUiState(connection = UsbConnectionState.CONNECTED, buttons = state.buttons)
+                    state = UsbUiState(connection = UsbConnectionState.CONNECTED, buttons = state.buttons, music = state.music)
                 }
             }
             "result" -> {
@@ -649,6 +702,10 @@ class UsbDeckClient {
                 }
                 if (actionRequests.containsKey(requestId)) {
                     finishAction(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
+                if (musicRequests.containsKey(requestId)) {
+                    finishMusic(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
                 }
                 if (shortcutRequests.containsKey(requestId)) {
@@ -683,6 +740,8 @@ class UsbDeckClient {
     }
 
     private fun clearTimers() {
+        musicRequests.values.forEach { handler.removeCallbacks(it.timer) }
+        musicRequests.clear()
         shortcutRequests.values.forEach { handler.removeCallbacks(it.timer) }
         shortcutRequests.clear()
         actionRequests.values.forEach { handler.removeCallbacks(it.timer) }
@@ -710,6 +769,9 @@ class UsbDeckClient {
             mediaMessage = if (mediaInterrupted) "Mất USB khi chờ media. Hãy thử lại." else state.mediaMessage,
             shortcutMessage = if (shortcutInterrupted) "Mất USB khi chờ phím tắt. Hãy thử lại." else state.shortcutMessage,
             buttons = state.buttons,
+            music = state.music,
+            musicFeedback = state.musicFeedback + state.pendingMusicIds.associateWith { ButtonFeedback(false, "Mất kết nối khi chờ kết quả") },
+            musicMessage = if (state.pendingMusicIds.isNotEmpty()) "Mất USB khi mở nhạc. Hãy thử lại." else state.musicMessage,
             buttonFeedback = state.buttonFeedback + state.pendingButtonIds.associateWith { ButtonFeedback(false, "Mất kết nối khi chờ kết quả") },
             actionMessage = if (state.pendingButtonIds.isNotEmpty()) "Mất kết nối khi chờ kết quả. Kiểm tra Windows trước khi thử lại." else state.actionMessage
         )

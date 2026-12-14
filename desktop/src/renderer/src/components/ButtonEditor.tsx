@@ -4,6 +4,7 @@ import { actionDescription, linkError } from '../../../shared/buttons'
 import type { ButtonDraft } from '../../../shared/buttons'
 import ButtonArtwork from './ButtonArtwork'
 import FieldSelect from './FieldSelect'
+import { musicSource } from '../../../shared/music'
 
 const ActionTypes = [
   { value: 'link', label: 'Mở liên kết' },
@@ -15,6 +16,7 @@ const SoftwareTypes = [
 ] as const
 
 interface Props {
+  music?: boolean
   initial: ButtonDraft
   initialImage?: string
   editing: boolean
@@ -26,6 +28,7 @@ interface Props {
 }
 
 export default function ButtonEditor({
+  music = false,
   initial,
   initialImage,
   editing,
@@ -74,7 +77,7 @@ export default function ButtonEditor({
     setPickerError(undefined)
     try {
       if (image) {
-        const result = await window.api.buttons.selectIcon()
+        const result = await (music ? window.api.music : window.api.buttons).selectIcon()
         if (!result.ok) setPickerError(result.error)
         else if (result.value) {
           update({ ...draft, imageRef: result.value.ref })
@@ -97,7 +100,7 @@ export default function ButtonEditor({
   return (
     <form
       ref={form}
-      className="button-editor"
+      className={`button-editor${music ? ' music-editor' : ''}`}
       aria-label={editing ? 'Sửa nút' : 'Thêm nút'}
       onSubmit={(event) => {
         event.preventDefault()
@@ -139,12 +142,12 @@ export default function ButtonEditor({
             <small>PNG, JPG hoặc WebP · tối đa 8 MB</small>
           </div>
         </div>
-        <div className="field-group">
+        <div className={`field-group${music ? ' music-name' : ''}`}>
           <label htmlFor={nameId}>Tên nút</label>
           <input
             id={nameId}
             aria-label="Tên nút"
-            placeholder="Ví dụ: YouTube"
+            placeholder={music ? 'Ví dụ: Nhạc làm việc' : 'Ví dụ: YouTube'}
             value={draft.label}
             maxLength={60}
             autoFocus
@@ -171,26 +174,28 @@ export default function ButtonEditor({
             </small>
           )}
         </div>
-        <div className="field-group">
-          <label htmlFor={`${id}-kind`}>Loại hành động</label>
-          <FieldSelect
-            id={`${id}-kind`}
-            label="Loại hành động"
-            options={ActionTypes}
-            placeholder="Giữ hành động cũ"
-            value={kind}
-            disabled={locked}
-            onChange={(value) => {
-              setTouched((current) => ({ ...current, action: false }))
-              update({
-                ...draft,
-                icon: value === 'link' ? 'browser' : 'app',
-                action:
-                  value === 'link' ? { type: 'link', url: '' } : { type: 'application', path: '' }
-              })
-            }}
-          />
-        </div>
+        {!music && (
+          <div className="field-group">
+            <label htmlFor={`${id}-kind`}>Loại hành động</label>
+            <FieldSelect
+              id={`${id}-kind`}
+              label="Loại hành động"
+              options={ActionTypes}
+              placeholder="Giữ hành động cũ"
+              value={kind}
+              disabled={locked}
+              onChange={(value) => {
+                setTouched((current) => ({ ...current, action: false }))
+                update({
+                  ...draft,
+                  icon: value === 'link' ? 'browser' : 'app',
+                  action:
+                    value === 'link' ? { type: 'link', url: '' } : { type: 'application', path: '' }
+                })
+              }}
+            />
+          </div>
+        )}
         {legacy && (
           <p className="helper-text">
             Nút cũ: {actionDescription(draft.action)}. Hành động này được giữ cho đến khi bạn chọn
@@ -207,7 +212,7 @@ export default function ButtonEditor({
               inputMode="url"
               value={draft.action.url}
               maxLength={2048}
-              placeholder="https://www.youtube.com/"
+              placeholder={music ? 'https://open.spotify.com/track/…' : 'https://www.youtube.com/'}
               disabled={locked}
               onChange={(event) => {
                 setTouched((current) => ({ ...current, action: true }))
@@ -221,6 +226,9 @@ export default function ButtonEditor({
               <small id={`${actionId}-error`} className="field-error" role="alert">
                 {actionMessage}
               </small>
+            )}
+            {music && !actionError && (
+              <small className="music-source">Nguồn: {musicSource(draft.action.url)}</small>
             )}
           </div>
         )}

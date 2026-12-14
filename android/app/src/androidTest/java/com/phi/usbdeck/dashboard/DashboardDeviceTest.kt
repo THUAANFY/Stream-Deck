@@ -63,11 +63,11 @@ class DashboardDeviceTest {
         }
     }
 
-    @Test fun landscapeHasExactlyTwoPagesAndMediaBrightnessWithoutCalendar() {
+    @Test fun landscapeHasThreePagesAndMediaBrightnessWithoutCalendar() {
         compose.waitUntil(5000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
         compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
-        compose.onNodeWithContentDescription("Trang 3").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Trang 4").assertDoesNotExist()
         compose.onNodeWithTag("clock-time").assertIsDisplayed()
         compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithText("Mở Notepad").assertDoesNotExist()
@@ -92,11 +92,12 @@ class DashboardDeviceTest {
         compose.onNodeWithTag("deck-pager").performTouchInput {
             swipe(Offset(width * 0.85f, height * 0.96f), Offset(width * 0.15f, height * 0.96f), 350)
         }
-        compose.onNodeWithContentDescription("Trang 2").assertIsSelected() // No third page.
+        compose.onNodeWithContentDescription("Trang 3").assertIsSelected() // Independent music page.
         compose.onNodeWithTag("deck-pager").performTouchInput {
             swipe(Offset(width * 0.15f, height * 0.96f), Offset(width * 0.85f, height * 0.96f), 350)
         }
-        compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
+        compose.onNodeWithContentDescription("Trang 2").assertIsSelected()
+        clickDescription("Trang 1")
         compose.onNodeWithTag("media-panel").assertIsDisplayed()
         clickDescription("Trang 2")
         clickDescription("Trang 1")

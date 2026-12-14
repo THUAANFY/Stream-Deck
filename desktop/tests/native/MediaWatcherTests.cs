@@ -73,6 +73,9 @@ class MediaWatcherTests
             Thread.Sleep(100);
             Check(watcher.Read().title == "Only title", "late old metadata ignored");
             Check(b.Listeners == 0 && a.Listeners == 1, "listeners follow selected session");
+            int idleReads = a.MetadataCalls;
+            Wait(() => a.MetadataCalls > idleReads, "metadata fallback covers a missing provider event", 2600);
+            Check(a.MetadataCalls <= idleReads + 2, "idle playback polling must not flood metadata reads");
             var oldRead = new TaskCompletionSource<MediaMetadata>();
             int reads = a.MetadataCalls;
             a.Data = oldRead; a.NotifyMetadata();

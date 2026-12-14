@@ -40,7 +40,8 @@ export function startUsbServer(
   volume?: VolumeController,
   actions?: ActionController,
   system?: SystemController,
-  shortcuts?: OverviewShortcuts
+  shortcuts?: OverviewShortcuts,
+  music?: ActionController
 ): { close: () => Promise<void> } {
   const server = new WebSocketServer({
     host: HOST,
@@ -114,7 +115,14 @@ export function startUsbServer(
       JSON.stringify({ ...mediaState, revision: 0 }) !== JSON.stringify({ ...state, revision: 0 })
     mediaState = state
     if (changed && process.env.USB_DECK_MEDIA_TRACE === '1')
-      console.info('[media timing]', new Date().toISOString(), 'socket state', state.playback, 'titleLength', state.title.length)
+      console.info(
+        '[media timing]',
+        new Date().toISOString(),
+        'socket state',
+        state.playback,
+        'titleLength',
+        state.title.length
+      )
     if (changed)
       for (const socket of server.clients) send(socket, { type: 'media_state', ...state })
   }
@@ -130,6 +138,11 @@ export function startUsbServer(
     if (!closed)
       for (const socket of server.clients)
         send(socket, { type: 'button_layout', buttons: actions.layout() })
+  })
+  const unsubscribeMusic = music?.subscribe(() => {
+    if (!closed)
+      for (const socket of server.clients)
+        send(socket, { type: 'music_layout', items: music.layout() })
   })
 
   server.on('listening', publishClients)
@@ -149,6 +162,7 @@ export function startUsbServer(
 
   server.on('connection', (socket) => {
     const shortcutPending = new Set<string>()
+    const musicPending = new Set<string>()
     alive.add(socket)
     socket.on('error', () => socket.terminate())
     socket.on('pong', () => alive.add(socket))
@@ -163,6 +177,7 @@ export function startUsbServer(
     publishClients()
     send(socket, { type: 'hello' })
     if (actions) send(socket, { type: 'button_layout', buttons: actions.layout() })
+    if (music) send(socket, { type: 'music_layout', items: music.layout() })
     if (system) {
       system.watch(true)
       void system.getBrightness().then(
@@ -232,7 +247,7 @@ export function startUsbServer(
         send(socket, { type: 'error', message: 'Thông điệp phải là một đối tượng JSON.' })
         return
       }
-      const { type, requestId, level, muted, buttonId, sessionId, action, actionId } =
+      const { type, requestId, level, muted, buttonId, sessionId, action, actionId, musicId } =
         message as Record<string, unknown>
       if (
         typeof type !== 'string' ||
@@ -279,6 +294,44 @@ export function startUsbServer(
               })
           )
           .finally(() => shortcutPending.delete(actionId))
+        return
+      }
+      if (type === 'open_music') {
+        if (typeof musicId !== 'string' || !musicId.trim() || musicId.length > 128 || !music) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'ID nhạc không hợp lệ hoặc thư viện chưa sẵn sàng.'
+          })
+          return
+        }
+        if (musicPending.has(musicId) || musicPending.size >= 16) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'Đang mở nhạc. Hãy chờ kết quả.'
+          })
+          return
+        }
+        musicPending.add(musicId)
+        void Promise.resolve()
+          .then(() => music.run(musicId))
+          .then(
+            () => send(socket, { type: 'result', requestId, ok: true }),
+            (error: unknown) =>
+              send(socket, {
+                type: 'result',
+                requestId,
+                ok: false,
+                error:
+                  error instanceof Error
+                    ? error.message.slice(0, 160)
+                    : 'Không mở được liên kết nhạc.'
+              })
+          )
+          .finally(() => musicPending.delete(musicId))
         return
       }
       if (type === 'run_action') {
@@ -330,7 +383,14 @@ export function startUsbServer(
         }
         // The native helper rechecks both the opaque session ID and current capabilities.
         if (process.env.USB_DECK_MEDIA_TRACE === '1')
-          console.info('[media timing]', new Date().toISOString(), 'socket command', requestId, action, sessionId)
+          console.info(
+            '[media timing]',
+            new Date().toISOString(),
+            'socket command',
+            requestId,
+            action,
+            sessionId
+          )
         void system.controlMedia(sessionId, action as MediaAction).then(
           (state) => {
             publishMedia(state)
@@ -495,6 +555,7 @@ export function startUsbServer(
         clearInterval(heartbeat)
         unsubscribeVolume?.()
         unsubscribeActions?.()
+        unsubscribeMusic?.()
         unsubscribeSystem?.()
         volume?.watch(false)
         system?.watch(false)

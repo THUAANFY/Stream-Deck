@@ -58,6 +58,7 @@ namespace UsbDeck.VolumeHelper
         private bool watching, initialized, initializing, metadataPending, metadataDirty;
         private int metadataInFlight;
         private DateTime initStarted, retryAt, metadataStarted;
+        private DateTime nextMetadataPoll;
         private IMediaSession session;
         private long generation, metadataVersion;
         private int sessionCount = -1;
@@ -146,8 +147,12 @@ namespace UsbDeck.VolumeHelper
                 metadataPending = false; ++metadataVersion; retryAt = DateTime.UtcNow.AddSeconds(5);
                 Report("metadata", new TimeoutException());
             }
-            // Let the platform reconcile stale broker snapshots when a provider misses events.
-            Refresh(snapshot.status == "error" && !metadataPending && DateTime.UtcNow >= retryAt);
+            // Events update immediately. A slow fallback covers publishers that omit metadata
+            // events without asking the broker to read properties on every 250ms playback tick.
+            bool metadata = snapshot.status == "error" ? !metadataPending && DateTime.UtcNow >= retryAt
+                : DateTime.UtcNow >= nextMetadataPoll;
+            if (metadata) nextMetadataPoll = DateTime.UtcNow.AddSeconds(2);
+            Refresh(metadata);
         }
         private void SessionsChanged() { Post(() => Refresh(true)); }
         private void PlaybackChanged() { Post(() => Refresh(false)); }
@@ -229,6 +234,7 @@ namespace UsbDeck.VolumeHelper
             if (metadataInFlight >= 2) { metadataDirty = true; return; }
             ++metadataInFlight;
             metadataPending = true; metadataDirty = false; metadataStarted = DateTime.UtcNow;
+            nextMetadataPoll = metadataStarted.AddSeconds(2);
             long selected = generation, version = ++metadataVersion;
             Task<MediaMetadata> task;
             try { task = session.Metadata(); }

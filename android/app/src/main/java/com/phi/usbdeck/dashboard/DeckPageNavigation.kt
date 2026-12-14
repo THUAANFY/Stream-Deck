@@ -38,19 +38,19 @@ import kotlin.math.abs
 @Composable
 internal fun DeckPageNavigation(pager: PagerState, enabled: Boolean, compact: Boolean, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
-    val position = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
+    val position = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, 2f)
     val shape = RoundedCornerShape(8.dp)
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val fontSize = if (compact) 11.sp else 12.sp
     val textStyle = MaterialTheme.typography.labelMedium.copy(fontSize = fontSize)
     BoxWithConstraints(modifier.testTag("page-indicators"), contentAlignment = Alignment.Center) {
-        BoxWithConstraints(Modifier.width(minOf(380.dp, maxWidth)).fillMaxHeight()
+        BoxWithConstraints(Modifier.width(minOf(520.dp, maxWidth)).fillMaxHeight()
             .shadow(2.dp, shape, clip = false)
             .background(NeuStyle.Face, shape)
             .border(0.75.dp, Brush.linearGradient(NeuStyle.Edge), shape)
             .clip(shape).selectableGroup().testTag("page-navigation")) {
-            val segmentWidth = maxWidth / 2
+            val segmentWidth = maxWidth / 3
             Box(Modifier.offset { IntOffset(with(density) { (segmentWidth * position).roundToPx() }, 0) }
                 .width(segmentWidth).fillMaxHeight().padding(2.dp).testTag("page-selection")
                 .background(DeckStyle.AccentDeep.copy(alpha = 0.13f), RoundedCornerShape(6.dp))) {
@@ -58,7 +58,7 @@ internal fun DeckPageNavigation(pager: PagerState, enabled: Boolean, compact: Bo
                     .height(1.5.dp).background(Brush.horizontalGradient(DeckStyle.MainGradient), RoundedCornerShape(1.dp)))
             }
             Row(Modifier.fillMaxSize()) {
-                listOf("Tổng quan", "Điều khiển nhanh").forEachIndexed { page, label ->
+                listOf("Tổng quan", "Điều khiển nhanh", "Nhạc").forEachIndexed { page, label ->
                     val interactions = remember { MutableInteractionSource() }
                     val pressed by interactions.collectIsPressedAsState()
                     val emphasis = (1f - abs(position - page)).coerceIn(0f, 1f)
@@ -73,7 +73,7 @@ internal fun DeckPageNavigation(pager: PagerState, enabled: Boolean, compact: Bo
                         .semantics { this[SemanticsProperties.ContentDescription] = listOf(label, "Trang ${page + 1}") }
                         .testTag("page-tab:$page").padding(horizontal = 8.dp, vertical = 3.dp),
                         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (page == 0) Lucide.Clock else Lucide.LayoutGrid, null, Modifier.size(14.dp),
+                        Icon(when (page) { 0 -> Lucide.Clock; 1 -> Lucide.LayoutGrid; else -> Lucide.Music2 }, null, Modifier.size(14.dp),
                             tint = lerp(DeckStyle.SecondaryText, DeckStyle.Accent, emphasis))
                         Spacer(Modifier.width(5.dp))
                         AdaptiveText(label, Modifier.width(minOf(labelWidth, (segmentWidth - 35.dp).coerceAtLeast(1.dp))).fillMaxHeight(),

@@ -8,6 +8,7 @@ import { VolumeService, volumeHelperPath } from './volume-service'
 import { SystemService } from './system-service'
 import { pathToFileURL } from 'node:url'
 import { ButtonStore } from './button-store'
+import { MusicStore } from './music-store'
 import { createActionController } from './action-runner'
 import { registerButtonIpc } from './button-ipc'
 import { IconStore } from './icon-store'
@@ -21,6 +22,7 @@ let quitting = false
 let volumeService: VolumeService | undefined
 let systemService: SystemService | undefined
 let buttonStore: ButtonStore | undefined
+let musicStore: MusicStore | undefined
 const primaryInstance = app.requestSingleInstanceLock()
 if (!primaryInstance) app.quit()
 else
@@ -101,6 +103,17 @@ if (primaryInstance)
         : pathToFileURL(join(__dirname, '../renderer/index.html')).href,
       icons
     )
+    const musicIcons = new IconStore(join(app.getPath('userData'), 'music-icons'), createThumbnail)
+    musicStore = new MusicStore(join(app.getPath('userData'), 'music.json'), musicIcons)
+    await musicStore.load()
+    registerButtonIpc(
+      musicStore,
+      is.dev && process.env.ELECTRON_RENDERER_URL
+        ? process.env.ELECTRON_RENDERER_URL
+        : pathToFileURL(join(__dirname, '../renderer/index.html')).href,
+      musicIcons,
+      'music'
+    )
     const actions = createActionController(
       buttonStore,
       (path) => shell.openPath(path),
@@ -119,7 +132,14 @@ if (primaryInstance)
       volumeService,
       actions,
       systemService,
-      createOverviewShortcuts((key, modifiers) => volumeService!.sendShortcut(key, modifiers))
+      createOverviewShortcuts((key, modifiers) => volumeService!.sendShortcut(key, modifiers)),
+      createActionController(
+        musicStore,
+        (path) => shell.openPath(path),
+        (key, modifiers) => volumeService!.sendShortcut(key, modifiers),
+        undefined,
+        { openUrl: (url) => shell.openExternal(url), openShortcut: openApplicationShortcut }
+      )
     )
 
     createWindow()
@@ -147,6 +167,7 @@ app.on('before-quit', (event) => {
     void usbServer
       .close()
       .then(() => buttonStore?.flush())
+      .then(() => musicStore?.flush())
       .then(() => volumeService?.close())
       .then(() => systemService?.close())
       .finally(() => app.quit())

@@ -19,6 +19,8 @@ namespace UsbDeck.VolumeHelper
         private List<Session> sessions = new List<Session>();
         private Session current;
         private DateTime lastNativeEvent;
+        private int managerRequests;
+        internal int ManagerRequests { get { return Volatile.Read(ref managerRequests); } }
         private bool disposed;
         public event Action Changed;
 
@@ -29,10 +31,16 @@ namespace UsbDeck.VolumeHelper
         private void Notify() { var notify = Changed; if (notify != null) notify(); }
         private void CurrentChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args) { Reconcile(true); }
         private void SessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args) { Reconcile(true); }
+        private static bool BrokerDisconnected(Exception error)
+        {
+            uint code = unchecked((uint)error.GetBaseException().HResult);
+            return code == 0x80010108u || code == 0x800706BAu || code == 0x800706BEu ||
+                code == 0x800401FDu || code == 0x80010007u || code == 0x80010012u;
+        }
 
-        // Some Windows brokers stop updating an existing session object, even though commands
-        // succeed. Events take the immediate path; use a bounded 250ms reconciliation fallback
-        // when native events are absent. Keep only one outstanding factory operation.
+        // Keep one manager for this connection. Refreshing session snapshots must not call the
+        // WinRT factory repeatedly: that creates a new broker client on every polling tick.
+        // Events take the immediate path; polling only reconciles sessions on the same manager.
         private Task<bool> Reconcile(bool force)
         {
             lock (gate)
@@ -53,12 +61,21 @@ namespace UsbDeck.VolumeHelper
             IAsyncOperation<GlobalSystemMediaTransportControlsSessionManager> operation = null;
             try
             {
-                operation = GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-                lock (gate) { if (disposed) { operation.Cancel(); operation.Close(); completion.TrySetResult(false); return; } pendingOperation = operation; }
-                var next = await Complete(operation).ConfigureAwait(false);
+                GlobalSystemMediaTransportControlsSessionManager next;
+                lock (gate) { next = manager; }
+                if (next == null)
+                {
+                    var request = Interlocked.Increment(ref managerRequests);
+                    Console.Error.WriteLine("[media manager] create request=" + request);
+                    operation = GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+                    lock (gate) { if (disposed) { operation.Cancel(); operation.Close(); completion.TrySetResult(false); return; } pendingOperation = operation; }
+                    next = await Complete(operation).ConfigureAwait(false);
+                }
+                bool changed;
                 lock (gate)
                 {
                     if (disposed) { completion.TrySetResult(false); return; }
+                    var previousCurrent = current;
                     var nativeSessions = next.GetSessions().ToList();
                     var nativeCurrent = next.GetCurrentSession();
                     var counts = nativeSessions.GroupBy(value => value.SourceAppUserModelId).ToDictionary(group => group.Key, group => group.Count());
@@ -82,19 +99,34 @@ namespace UsbDeck.VolumeHelper
                     current = updated.FirstOrDefault(item => Object.ReferenceEquals(item.Value, nativeCurrent));
                     if (current == null && nativeCurrent != null && counts.ContainsKey(nativeCurrent.SourceAppUserModelId) && counts[nativeCurrent.SourceAppUserModelId] == 1)
                         current = updated.FirstOrDefault(item => item.Source == nativeCurrent.SourceAppUserModelId);
+                    changed = failure != null || manager == null || !Object.ReferenceEquals(previousCurrent, current) || !sessions.SequenceEqual(updated);
                     sessions = updated;
-                    if (manager != null) { manager.CurrentSessionChanged -= CurrentChanged; manager.SessionsChanged -= SessionsChanged; }
-                    manager = next;
-                    manager.CurrentSessionChanged += CurrentChanged; manager.SessionsChanged += SessionsChanged;
+                    if (manager == null)
+                    {
+                        manager = next;
+                        manager.CurrentSessionChanged += CurrentChanged; manager.SessionsChanged += SessionsChanged;
+                    }
                     failure = null;
                 }
-                Notify();
+                if (changed) Notify();
                 completion.TrySetResult(true);
             }
             catch (Exception error)
             {
-                lock (gate) { if (!disposed) failure = error.GetBaseException(); }
-                Console.Error.WriteLine("[media reconcile] " + error.GetBaseException().GetType().Name);
+                lock (gate)
+                {
+                    if (!disposed)
+                    {
+                        failure = error.GetBaseException();
+                        // A broken broker connection is the only reason to acquire a replacement.
+                        if (manager != null && BrokerDisconnected(error))
+                        {
+                            try { manager.CurrentSessionChanged -= CurrentChanged; manager.SessionsChanged -= SessionsChanged; } catch { }
+                            manager = null;
+                        }
+                    }
+                }
+                Console.Error.WriteLine("[media reconcile] " + error.GetBaseException().GetType().Name + " 0x" + error.GetBaseException().HResult.ToString("X8"));
                 if (!disposed) Notify();
                 completion.TrySetResult(false);
             }

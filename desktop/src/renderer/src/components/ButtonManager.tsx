@@ -12,10 +12,12 @@ import { actionDescription, MAX_BUTTONS } from '../../../shared/buttons'
 import type { ApiResult, ButtonDraft, ButtonSnapshot, DeckButton } from '../../../shared/buttons'
 import ButtonEditor from './ButtonEditor'
 import ButtonArtwork from './ButtonArtwork'
+import MusicLibrary from './MusicLibrary'
 
 const PREVIEW_SLOTS = 24
 
-export default function ButtonManager(): React.JSX.Element {
+export default function ButtonManager({ music = false }: { music?: boolean }): React.JSX.Element {
+  const api = music ? window.api.music : window.api.buttons
   const [compact, setCompact] = useState(
     () => window.matchMedia('(max-width: 1020px), (max-height: 420px)').matches
   )
@@ -85,12 +87,12 @@ export default function ButtonManager(): React.JSX.Element {
   useEffect(() => {
     let active = true
     let updated = false
-    const unsubscribe = window.api.buttons.onChange((next) => {
+    const unsubscribe = api.onChange((next) => {
       updated = true
       if (active)
         setSnapshot((current) => (!current || next.revision >= current.revision ? next : current))
     })
-    void window.api.buttons.getSnapshot().then(
+    void api.getSnapshot().then(
       (initial) => {
         if (active && !updated) setSnapshot(initial)
       },
@@ -102,7 +104,7 @@ export default function ButtonManager(): React.JSX.Element {
       active = false
       unsubscribe()
     }
-  }, [])
+  }, [api])
 
   const apply = async (
     action: () => Promise<ApiResult<ButtonSnapshot>>,
@@ -149,20 +151,33 @@ export default function ButtonManager(): React.JSX.Element {
               ...(button.imageRef ? { imageRef: button.imageRef } : {})
             }
           }
-        : { initial: { label: '', icon: 'browser', action: { type: 'link', url: '' } } }
+        : {
+            initial: {
+              label: '',
+              icon: music ? 'music' : 'browser',
+              action: { type: 'link', url: '' }
+            }
+          }
     )
   }
 
   return (
-    <section className="button-manager" aria-labelledby="buttons-title">
+    <section
+      className={`button-manager${music ? ' music-manager' : ''}`}
+      aria-labelledby="buttons-title"
+    >
       <div className="workspace-heading">
         <div>
           <p className="eyebrow">KHÔNG GIAN LÀM VIỆC</p>
-          <h2 id="buttons-title">Nút điều khiển</h2>
-          <p>Sắp xếp trên Windows. Chạm để chạy trên điện thoại.</p>
+          <h2 id="buttons-title">{music ? 'Nhạc' : 'Nút điều khiển'}</h2>
+          <p>
+            {music
+              ? 'Thư viện liên kết riêng · mở nhạc trên Windows từ điện thoại.'
+              : 'Sắp xếp trên Windows. Chạm để chạy trên điện thoại.'}
+          </p>
         </div>
         <button className="add-button" disabled={!canAdd} onClick={() => openEditor()}>
-          <Plus size={17} /> Thêm nút
+          <Plus size={17} /> {music ? 'Thêm nhạc' : 'Thêm nút'}
         </button>
       </div>
       {snapshot?.error && (
@@ -177,106 +192,117 @@ export default function ButtonManager(): React.JSX.Element {
         </p>
       )}
       <div className={`dashboard-workspace${overlay ? ' has-overlay' : ''}`}>
-        <section className="preview-panel" aria-labelledby="preview-title">
-          <div className="panel-heading">
-            <div className="panel-label">
-              <LayoutGrid size={17} />
-              <h3 id="preview-title">Bố cục trên điện thoại</h3>
-            </div>
-            {snapshot && (
-              <span
-                className="slot-count"
-                aria-label={`${Math.min(buttons.length, PREVIEW_SLOTS)} trên 24 ô đã dùng`}
-              >
-                <strong>{Math.min(buttons.length, PREVIEW_SLOTS)}</strong>
-                <span>/24</span>
-              </span>
-            )}
-          </div>
-          {!snapshot && !error && (
-            <p className="helper-text" role="status">
-              Đang đọc cấu hình…
-            </p>
-          )}
-          <div className="grid-viewport">
-            <ol className="deck-grid" aria-label="Xem trước 8 cột, 3 hàng">
-              {Array.from({ length: PREVIEW_SLOTS }, (_, index) => {
-                const button = buttons[index]
-                const selected =
-                  !!editor &&
-                  (button ? button.id === editor.id : !editor.id && index === buttons.length)
-                return (
-                  <li key={button?.id ?? `empty-${index}`}>
-                    {button ? (
-                      <button
-                        type="button"
-                        className={`deck-key${selected ? ' is-selected' : ''}`}
-                        disabled={locked}
-                        aria-pressed={selected}
-                        aria-label={`Sửa ${button.label}`}
-                        title={`${button.label}\n${actionDescription(button.action)}`}
-                        onClick={() => openEditor(button)}
-                      >
-                        <span className="key-artwork">
-                          <ButtonArtwork
-                            code={button.icon}
-                            imageData={
-                              button.imageRef ? snapshot?.images?.[button.imageRef] : undefined
-                            }
-                          />
-                        </span>
-                        <span className="key-label">{button.label}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`deck-key empty-key${selected ? ' is-selected' : ''}`}
-                        disabled={!canAdd}
-                        aria-label={`Thêm nút · ô ${index + 1}`}
-                        title="Thêm nút"
-                        onClick={() => openEditor()}
-                      >
-                        <Plus size={21} aria-hidden="true" />
-                      </button>
-                    )}
-                  </li>
-                )
-              })}
-            </ol>
-          </div>
-          <div className="preview-footer">
-            <div className="preview-caption">
-              <span>8 cột × 3 hàng</span>
-              <span>Thứ tự từ trái sang phải</span>
-            </div>
-            <p className="preview-hint">
-              Chọn một ô để chỉnh sửa. Nút mới được thêm vào cuối danh sách.
-            </p>
-            {buttons.length > PREVIEW_SLOTS && (
-              <label className="overflow-selector">
-                Nút ngoài bản xem trước
-                <select
-                  aria-label="Nút ngoài bản xem trước"
-                  value={selectedIndex >= PREVIEW_SLOTS ? editor?.id : ''}
-                  disabled={locked}
-                  onChange={(event) => {
-                    const button = buttons.find((item) => item.id === event.target.value)
-                    if (button) openEditor(button)
-                  }}
+        {music ? (
+          <MusicLibrary
+            buttons={buttons}
+            images={snapshot?.images}
+            selectedId={editor?.id}
+            loading={!snapshot}
+            disabled={locked}
+            onSelect={openEditor}
+          />
+        ) : (
+          <section className="preview-panel" aria-labelledby="preview-title">
+            <div className="panel-heading">
+              <div className="panel-label">
+                <LayoutGrid size={17} />
+                <h3 id="preview-title">Bố cục trên điện thoại</h3>
+              </div>
+              {snapshot && (
+                <span
+                  className="slot-count"
+                  aria-label={`${Math.min(buttons.length, PREVIEW_SLOTS)} trên 24 ô đã dùng`}
                 >
-                  <option value="" disabled>
-                    Chọn trong {buttons.length - PREVIEW_SLOTS} nút còn lại
-                  </option>
-                  {buttons.slice(PREVIEW_SLOTS).map((button, index) => (
-                    <option key={button.id} value={button.id}>
-                      {index + PREVIEW_SLOTS + 1}. {button.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <strong>{Math.min(buttons.length, PREVIEW_SLOTS)}</strong>
+                  <span>/24</span>
+                </span>
+              )}
+            </div>
+            {!snapshot && !error && (
+              <p className="helper-text" role="status">
+                Đang đọc cấu hình…
+              </p>
             )}
-          </div>
-        </section>
+            <div className="grid-viewport">
+              <ol className="deck-grid" aria-label="Xem trước 8 cột, 3 hàng">
+                {Array.from({ length: PREVIEW_SLOTS }, (_, index) => {
+                  const button = buttons[index]
+                  const selected =
+                    !!editor &&
+                    (button ? button.id === editor.id : !editor.id && index === buttons.length)
+                  return (
+                    <li key={button?.id ?? `empty-${index}`}>
+                      {button ? (
+                        <button
+                          type="button"
+                          className={`deck-key${selected ? ' is-selected' : ''}`}
+                          disabled={locked}
+                          aria-pressed={selected}
+                          aria-label={`Sửa ${button.label}`}
+                          title={`${button.label}\n${actionDescription(button.action)}`}
+                          onClick={() => openEditor(button)}
+                        >
+                          <span className="key-artwork">
+                            <ButtonArtwork
+                              code={button.icon}
+                              imageData={
+                                button.imageRef ? snapshot?.images?.[button.imageRef] : undefined
+                              }
+                            />
+                          </span>
+                          <span className="key-label">{button.label}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`deck-key empty-key${selected ? ' is-selected' : ''}`}
+                          disabled={!canAdd}
+                          aria-label={`Thêm nút · ô ${index + 1}`}
+                          title="Thêm nút"
+                          onClick={() => openEditor()}
+                        >
+                          <Plus size={21} aria-hidden="true" />
+                        </button>
+                      )}
+                    </li>
+                  )
+                })}
+              </ol>
+            </div>
+            <div className="preview-footer">
+              <div className="preview-caption">
+                <span>8 cột × 3 hàng</span>
+                <span>Thứ tự từ trái sang phải</span>
+              </div>
+              <p className="preview-hint">
+                Chọn một ô để chỉnh sửa. Nút mới được thêm vào cuối danh sách.
+              </p>
+              {buttons.length > PREVIEW_SLOTS && (
+                <label className="overflow-selector">
+                  Nút ngoài bản xem trước
+                  <select
+                    aria-label="Nút ngoài bản xem trước"
+                    value={selectedIndex >= PREVIEW_SLOTS ? editor?.id : ''}
+                    disabled={locked}
+                    onChange={(event) => {
+                      const button = buttons.find((item) => item.id === event.target.value)
+                      if (button) openEditor(button)
+                    }}
+                  >
+                    <option value="" disabled>
+                      Chọn trong {buttons.length - PREVIEW_SLOTS} nút còn lại
+                    </option>
+                    {buttons.slice(PREVIEW_SLOTS).map((button, index) => (
+                      <option key={button.id} value={button.id}>
+                        {index + PREVIEW_SLOTS + 1}. {button.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          </section>
+        )}
         <aside
           ref={panel}
           className={`editor-panel${editor ? ' is-open' : ''}${overlay ? ' is-overlay' : ''}`}
@@ -291,7 +317,17 @@ export default function ButtonManager(): React.JSX.Element {
             <div className="panel-label">
               <SlidersHorizontal size={17} />
               <h3 id="editor-title">
-                {editor ? (editor.id ? 'Chỉnh sửa nút' : 'Nút mới') : 'Cấu hình nút'}
+                {music
+                  ? editor
+                    ? editor.id
+                      ? 'Chỉnh sửa nhạc'
+                      : 'Nhạc mới'
+                    : 'Chi tiết nhạc'
+                  : editor
+                    ? editor.id
+                      ? 'Chỉnh sửa nút'
+                      : 'Nút mới'
+                    : 'Cấu hình nút'}
               </h3>
             </div>
             {selectedIndex >= 0 && <span className="position-label">Ô {selectedIndex + 1}</span>}
@@ -308,11 +344,7 @@ export default function ButtonManager(): React.JSX.Element {
                       title="Lên một vị trí"
                       aria-label="Đưa nút lên"
                       onClick={() =>
-                        void apply(
-                          () => window.api.buttons.move(editor.id!, 'up'),
-                          false,
-                          'Đã cập nhật thứ tự.'
-                        )
+                        void apply(() => api.move(editor.id!, 'up'), false, 'Đã cập nhật thứ tự.')
                       }
                     >
                       <ArrowUp size={16} />
@@ -323,11 +355,7 @@ export default function ButtonManager(): React.JSX.Element {
                       title="Xuống một vị trí"
                       aria-label="Đưa nút xuống"
                       onClick={() =>
-                        void apply(
-                          () => window.api.buttons.move(editor.id!, 'down'),
-                          false,
-                          'Đã cập nhật thứ tự.'
-                        )
+                        void apply(() => api.move(editor.id!, 'down'), false, 'Đã cập nhật thứ tự.')
                       }
                     >
                       <ArrowDown size={16} />
@@ -336,15 +364,14 @@ export default function ButtonManager(): React.JSX.Element {
                   <button
                     className="danger"
                     disabled={locked}
-                    onClick={() =>
-                      void apply(() => window.api.buttons.remove(editor.id!), true, 'Đã xóa nút.')
-                    }
+                    onClick={() => void apply(() => api.remove(editor.id!), true, 'Đã xóa nút.')}
                   >
-                    <Trash2 size={15} /> Xóa nút
+                    <Trash2 size={15} /> {music ? 'Xóa nhạc' : 'Xóa nút'}
                   </button>
                 </div>
               )}
               <ButtonEditor
+                music={music}
                 key={editor.id ?? 'new'}
                 initial={editor.initial}
                 initialImage={
@@ -356,22 +383,16 @@ export default function ButtonManager(): React.JSX.Element {
                 onEdited={() => setError(undefined)}
                 onCancel={closeEditor}
                 onSave={(draft) =>
-                  apply(
-                    () =>
-                      editor.id
-                        ? window.api.buttons.update(editor.id, draft)
-                        : window.api.buttons.add(draft),
-                    true
-                  )
+                  apply(() => (editor.id ? api.update(editor.id, draft) : api.add(draft)), true)
                 }
               />
             </>
           ) : (
             <div className="editor-empty">
               <MousePointer2 size={30} strokeWidth={1.3} aria-hidden="true" />
-              <p>Chọn một nút để chỉnh sửa</p>
+              <p>{music ? 'Chọn nhạc để chỉnh sửa' : 'Chọn một nút để chỉnh sửa'}</p>
               <span>
-                Hoặc chọn ô có dấu cộng
+                {music ? 'Chọn Thêm nhạc' : 'Hoặc chọn ô có dấu cộng'}
                 <br />
                 để thêm hành động mới.
               </span>
@@ -386,6 +407,7 @@ export default function ButtonManager(): React.JSX.Element {
           </p>
         )}
         {message && <p className="save-status">{message}</p>}
+        {music && buttons.length >= MAX_BUTTONS && <p>Thư viện đã đủ {MAX_BUTTONS} mục nhạc.</p>}
       </div>
     </section>
   )

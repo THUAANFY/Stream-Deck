@@ -26,7 +26,7 @@
     "build:win": "npm run build && electron-builder --win",
     "build:mac": "electron-vite build && electron-builder --mac",
     "build:linux": "electron-vite build && electron-builder --linux",
-    "test:ui": "node --test tests/ui/dashboard.test.mjs"
+    "test:ui": "node --test --test-concurrency=1 tests/ui/*.test.mjs"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",

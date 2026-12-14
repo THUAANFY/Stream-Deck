@@ -29,7 +29,22 @@ const buttons: ButtonsApi = {
     return () => ipcRenderer.removeListener('buttons:changed', listener)
   }
 }
-const api = { usb, buttons }
+const music = {
+  getSnapshot: () => ipcRenderer.invoke('music:get'),
+  add: (draft: Parameters<ButtonsApi['add']>[0]) => ipcRenderer.invoke('music:add', draft),
+  update: (id: string, draft: Parameters<ButtonsApi['update']>[1]) =>
+    ipcRenderer.invoke('music:update', id, draft),
+  remove: (id: string) => ipcRenderer.invoke('music:remove', id),
+  move: (id: string, direction: 'up' | 'down') => ipcRenderer.invoke('music:move', id, direction),
+  selectIcon: () => ipcRenderer.invoke('music:select-icon'),
+  onChange: (callback: (snapshot: ButtonSnapshot) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: ButtonSnapshot): void =>
+      callback(snapshot)
+    ipcRenderer.on('music:changed', listener)
+    return () => ipcRenderer.removeListener('music:changed', listener)
+  }
+}
+const api = { usb, buttons, music }
 
 // Use `contextBridge` APIs to expose Electron APIs to
 // renderer only if context isolation is enabled, otherwise

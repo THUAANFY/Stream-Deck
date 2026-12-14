@@ -18,6 +18,7 @@ import com.phi.usbdeck.UsbConnectionState
 import com.phi.usbdeck.UsbUiState
 import com.phi.usbdeck.controls.QuickControls
 import com.phi.usbdeck.controls.MAX_VISIBLE_BUTTONS
+import com.phi.usbdeck.controls.MusicShelf
 import com.phi.usbdeck.ui.icons.Lucide
 import com.phi.usbdeck.ui.theme.DeckStyle
 
@@ -33,9 +34,10 @@ fun DashboardScreen(
     onBrightnessChange: (Int) -> Unit = {},
     onBrightnessChangeFinished: () -> Unit = {},
     onMediaAction: (String, String) -> Unit = { _, _ -> },
-    onWindowsShortcut: (String) -> Unit = {}
+    onWindowsShortcut: (String) -> Unit = {},
+    onOpenMusic: (String) -> Unit = {}
 ) {
-    val pager = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val pager = rememberPagerState(initialPage = 0, pageCount = { 3 })
     var sliderTouched by remember { mutableStateOf(false) }
     val sliderLocked = sliderTouched || state.draggingVolume || state.draggingBrightness
     BoxWithConstraints(modifier.fillMaxSize().background(DeckStyle.Background)) {
@@ -49,12 +51,14 @@ fun DashboardScreen(
                 pageSpacing = 14.dp, beyondViewportPageCount = 1, userScrollEnabled = !sliderLocked, key = { it }) { page ->
                 if (page == 0) OverviewPage(state, onConnect, onVolumeChange, onVolumeChangeFinished,
                     onToggleMute, onBrightnessChange, onBrightnessChangeFinished, onMediaAction, onWindowsShortcut, { sliderTouched = it })
-                else Box(Modifier.fillMaxSize().testTag("quick-controls-page")) {
+                else if (page == 1) Box(Modifier.fillMaxSize().testTag("quick-controls-page")) {
                     val title = if (state.buttons.size > MAX_VISIBLE_BUTTONS) "Điều khiển nhanh · $MAX_VISIBLE_BUTTONS/${state.buttons.size}" else "Điều khiển nhanh"
                     QuickControls(state, onRunAction, Modifier.fillMaxSize().padding(horizontal = 14.dp),
                         headerHeight = if (compact) 32.dp else 40.dp, headerSpacing = gap,
                         header = { headerModifier -> ConnectionHeader(title, state, onConnect, headerModifier) })
                 }
+                else MusicShelf(state, onOpenMusic, Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    header = { headerModifier -> ConnectionHeader("Nhạc", state, onConnect, headerModifier, "music-header") })
             }
             DeckPageNavigation(pager, enabled = !sliderLocked, compact = compact,
                 modifier = Modifier.fillMaxWidth().height(if (compact) 28.dp else 32.dp))
@@ -108,9 +112,9 @@ private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -
 }
 
 @Composable
-private fun ConnectionHeader(title: String, state: UsbUiState, connect: () -> Unit, modifier: Modifier) {
+private fun ConnectionHeader(title: String, state: UsbUiState, connect: () -> Unit, modifier: Modifier, tag: String = "deck-header") {
     val color = if (state.connection == UsbConnectionState.CONNECTED) DeckStyle.Accent else DeckStyle.SecondaryText
-    BoxWithConstraints(modifier.testTag("deck-header")) {
+    BoxWithConstraints(modifier.testTag(tag)) {
         val statusWidth = minOf(124.dp, maxWidth * 0.20f)
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {

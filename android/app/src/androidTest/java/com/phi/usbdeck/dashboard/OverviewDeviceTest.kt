@@ -203,7 +203,7 @@ class OverviewDeviceTest {
         assertEquals(DeckStyle.Text, label.single().layoutInput.style.color)
         assertEquals(DeckFonts.Content, label.single().layoutInput.style.fontFamily)
         compose.onNodeWithTag("quick-placeholder:23").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Trang 3").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Trang 4").assertDoesNotExist()
     }
 
     @Test fun compactBatteryUsbCardFitsFullBatteryAndReconnectWithoutChangingPositions() {

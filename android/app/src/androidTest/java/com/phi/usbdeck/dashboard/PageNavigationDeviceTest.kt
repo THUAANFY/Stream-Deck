@@ -85,7 +85,7 @@ class PageNavigationDeviceTest {
         compose.waitUntil(5000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
         compose.setContent {
             USBDeckTheme {
-                val pager = rememberPagerState(pageCount = { 2 })
+                val pager = rememberPagerState(pageCount = { 3 })
                 Column(Modifier.size(640.dp, 240.dp)) {
                     HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().testTag("test-pager")) {
                         Box(Modifier.fillMaxSize())
@@ -99,7 +99,7 @@ class PageNavigationDeviceTest {
         compose.onNodeWithText("Điều khiển nhanh").assertIsDisplayed()
         val firstTab = compose.onNodeWithTag("page-tab:0").getUnclippedBoundsInRoot()
         val secondTab = compose.onNodeWithTag("page-tab:1").getUnclippedBoundsInRoot()
-        assertEquals(firstTab.right - firstTab.left, secondTab.right - secondTab.left)
+        assertEquals((firstTab.right - firstTab.left).value, (secondTab.right - secondTab.left).value, 0.6f)
         val start = compose.onNodeWithTag("page-selection").getUnclippedBoundsInRoot()
         compose.onNodeWithTag("test-pager").performTouchInput {
             down(Offset(width * 0.85f, height * 0.5f))

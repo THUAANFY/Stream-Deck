@@ -14,7 +14,7 @@ async function waitFor(predicate, timeout = 2000) {
   }
 }
 
-async function start(t, launch = async () => {}, volume, actions, system, shortcuts) {
+async function start(t, launch = async () => {}, volume, actions, system, shortcuts, music) {
   const statuses = []
   const server = startUsbServer(
     (status) => statuses.push(status),
@@ -22,7 +22,8 @@ async function start(t, launch = async () => {}, volume, actions, system, shortc
     volume,
     actions,
     system,
-    shortcuts
+    shortcuts,
+    music
   )
   t.after(() => server.close())
   await waitFor(() => statuses.length > 0)
@@ -692,4 +693,66 @@ test('overview shortcut requests preserve IDs, reject untrusted IDs and prevent 
   await waitFor(() => calls.length === 3)
   complete()
   assert.deepEqual(await receive(), { type: 'result', requestId: 'retry', ok: true })
+})
+
+test('music snapshots and ID commands stay independent from existing buttons on connect, save and reconnect', async (t) => {
+  let changed
+  let items = [
+    {
+      id: 'music-one',
+      label: 'Bài hát',
+      icon: 'music',
+      order: 0,
+      actionType: 'link',
+      source: 'Spotify'
+    }
+  ]
+  const runs = []
+  const actions = {
+    layout: () => [{ id: 'old-link', label: 'YouTube cũ', icon: 'browser', order: 0 }],
+    subscribe: () => () => {},
+    run: async (id) => {
+      runs.push(['buttons', id])
+    }
+  }
+  const music = {
+    layout: () => items,
+    subscribe: (listener) => {
+      changed = listener
+      return () => {
+        changed = undefined
+      }
+    },
+    run: async (id) => {
+      if (!items.some((item) => item.id === id)) throw new Error('Nhạc đã bị xóa.')
+      runs.push(['music', id])
+    }
+  }
+  await start(t, undefined, undefined, actions, undefined, undefined, music)
+  const { socket, receive } = await connect(t)
+  assert.equal((await receive()).type, 'button_layout')
+  assert.deepEqual(await receive(), { type: 'music_layout', items })
+  socket.send(
+    JSON.stringify({
+      type: 'open_music',
+      requestId: 'm1',
+      musicId: 'music-one',
+      url: 'https://ignored.example/'
+    })
+  )
+  assert.deepEqual(await receive(), { type: 'result', requestId: 'm1', ok: true })
+  socket.send(JSON.stringify({ type: 'run_action', requestId: 'b1', buttonId: 'old-link' }))
+  assert.equal((await receive()).ok, true)
+  assert.deepEqual(runs, [
+    ['music', 'music-one'],
+    ['buttons', 'old-link']
+  ])
+  socket.send(JSON.stringify({ type: 'open_music', requestId: 'bad', musicId: 'old-link' }))
+  assert.equal((await receive()).ok, false)
+  items = []
+  changed()
+  assert.deepEqual(await receive(), { type: 'music_layout', items: [] })
+  const next = await connect(t)
+  assert.equal((await next.receive()).type, 'button_layout')
+  assert.deepEqual(await next.receive(), { type: 'music_layout', items: [] })
 })

@@ -5,7 +5,12 @@ import type { ButtonStore } from './button-store'
 import type { IconStore } from './icon-store'
 import { validateApplicationFile } from './windows-actions'
 
-export function registerButtonIpc(store: ButtonStore, rendererUrl: string, icons: IconStore): void {
+export function registerButtonIpc(
+  store: ButtonStore,
+  rendererUrl: string,
+  icons: IconStore,
+  namespace: 'buttons' | 'music' = 'buttons'
+): void {
   const expected = new URL(rendererUrl)
   const trustedWindow = (event: IpcMainInvokeEvent): BrowserWindow => {
     const window = BrowserWindow.fromWebContents(event.sender)
@@ -37,7 +42,7 @@ export function registerButtonIpc(store: ButtonStore, rendererUrl: string, icons
       }
     }
   }
-  ipcMain.handle('buttons:get', (event) => {
+  ipcMain.handle(`${namespace}:get`, (event) => {
     trustedWindow(event)
     return store.snapshot()
   })
@@ -46,35 +51,38 @@ export function registerButtonIpc(store: ButtonStore, rendererUrl: string, icons
     if (action?.type === 'application' && typeof action.path === 'string')
       await validateApplicationFile(action.path)
   }
-  ipcMain.handle('buttons:add', (event, draft: unknown) =>
+  ipcMain.handle(`${namespace}:add`, (event, draft: unknown) =>
     operation(event, async () => {
       await validateApplication(draft)
       return store.add(draft)
     })
   )
-  ipcMain.handle('buttons:update', (event, id: unknown, draft: unknown) =>
+  ipcMain.handle(`${namespace}:update`, (event, id: unknown, draft: unknown) =>
     operation(event, async () => {
       await validateApplication(draft)
       return store.update(id, draft)
     })
   )
-  ipcMain.handle('buttons:remove', (event, id: unknown) => operation(event, () => store.remove(id)))
-  ipcMain.handle('buttons:move', (event, id: unknown, direction: unknown) =>
+  ipcMain.handle(`${namespace}:remove`, (event, id: unknown) =>
+    operation(event, () => store.remove(id))
+  )
+  ipcMain.handle(`${namespace}:move`, (event, id: unknown, direction: unknown) =>
     operation(event, () => store.move(id, direction))
   )
-  ipcMain.handle('buttons:select-executable', (event) =>
-    operation(event, async () => {
-      const selected = await dialog.showOpenDialog(trustedWindow(event), {
-        title: 'Chọn ứng dụng Windows',
-        properties: ['openFile'],
-        filters: [{ name: 'Ứng dụng / shortcut Windows', extensions: ['exe', 'lnk'] }]
+  if (namespace === 'buttons')
+    ipcMain.handle('buttons:select-executable', (event) =>
+      operation(event, async () => {
+        const selected = await dialog.showOpenDialog(trustedWindow(event), {
+          title: 'Chọn ứng dụng Windows',
+          properties: ['openFile'],
+          filters: [{ name: 'Ứng dụng / shortcut Windows', extensions: ['exe', 'lnk'] }]
+        })
+        const path = selected.canceled ? null : (selected.filePaths[0] ?? null)
+        if (path) await validateApplicationFile(path)
+        return path
       })
-      const path = selected.canceled ? null : (selected.filePaths[0] ?? null)
-      if (path) await validateApplicationFile(path)
-      return path
-    })
-  )
-  ipcMain.handle('buttons:select-icon', (event) =>
+    )
+  ipcMain.handle(`${namespace}:select-icon`, (event) =>
     operation(event, async () => {
       const selected = await dialog.showOpenDialog(trustedWindow(event), {
         title: 'Chọn ảnh icon',
@@ -86,20 +94,21 @@ export function registerButtonIpc(store: ButtonStore, rendererUrl: string, icons
         : icons.importImage(selected.filePaths[0])
     })
   )
-  ipcMain.handle('buttons:select-folder', (event) =>
-    operation(event, async () => {
-      const selected = await dialog.showOpenDialog(trustedWindow(event), {
-        title: 'Chọn thư mục',
-        properties: ['openDirectory']
+  if (namespace === 'buttons')
+    ipcMain.handle('buttons:select-folder', (event) =>
+      operation(event, async () => {
+        const selected = await dialog.showOpenDialog(trustedWindow(event), {
+          title: 'Chọn thư mục',
+          properties: ['openDirectory']
+        })
+        return selected.canceled ? null : (selected.filePaths[0] ?? null)
       })
-      return selected.canceled ? null : (selected.filePaths[0] ?? null)
-    })
-  )
+    )
   store.subscribe(() => {
     const snapshot = store.snapshot()
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed() && !window.webContents.isDestroyed())
-        window.webContents.send('buttons:changed', snapshot)
+        window.webContents.send(`${namespace}:changed`, snapshot)
     }
   })
 }

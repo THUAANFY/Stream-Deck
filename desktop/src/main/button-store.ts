@@ -97,7 +97,7 @@ export async function assertTargetExists(draft: ButtonDraft): Promise<void> {
   }
 }
 
-export function parseConfig(value: unknown): DeckButton[] {
+export function parseConfig(value: unknown, validator = validateDraft): DeckButton[] {
   const config = object(value)
   if (config.version !== 1 || !Array.isArray(config.buttons) || config.buttons.length > MAX_BUTTONS)
     throw new Error('Phiên bản hoặc danh sách nút không hợp lệ.')
@@ -108,7 +108,7 @@ export function parseConfig(value: unknown): DeckButton[] {
       if (!validId(raw.id) || ids.has(raw.id) || !Number.isInteger(raw.order))
         throw new Error('ID hoặc thứ tự nút không hợp lệ.')
       ids.add(raw.id)
-      return { ...validateDraft(raw), id: raw.id, order: raw.order as number }
+      return { ...validator(raw), id: raw.id, order: raw.order as number }
     })
     .sort((a, b) => a.order - b.order)
   if (buttons.some((button, index) => button.order !== index))
@@ -126,15 +126,19 @@ export class ButtonStore {
   private readonly icons?: IconRepository
   private images: Record<string, string> = {}
   private imageWarning: string | undefined
+  private readonly draftValidator: typeof validateDraft
+  private readonly idPrefix: string
 
-  constructor(path: string, icons?: IconRepository) {
+  constructor(path: string, icons?: IconRepository, draftValidator = validateDraft, idPrefix = '') {
     this.path = path
     this.icons = icons
+    this.draftValidator = draftValidator
+    this.idPrefix = idPrefix
   }
 
   async load(): Promise<void> {
     try {
-      this.buttons = parseConfig(JSON.parse(await readFile(this.path, 'utf8')))
+      this.buttons = parseConfig(JSON.parse(await readFile(this.path, 'utf8')), this.draftValidator)
       const loaded = await this.readImages(
         this.buttons,
         new Set(this.buttons.map((b) => b.imageRef))
@@ -251,16 +255,16 @@ export class ButtonStore {
   add(value: unknown): Promise<ButtonSnapshot> {
     return this.change(async (buttons) => {
       if (buttons.length >= MAX_BUTTONS) throw new Error(`Chỉ hỗ trợ tối đa ${MAX_BUTTONS} nút.`)
-      const draft = validateDraft(value)
+      const draft = this.draftValidator(value)
       await assertTargetExists(draft)
-      return [...buttons, { ...draft, id: randomUUID(), order: buttons.length }]
+      return [...buttons, { ...draft, id: this.idPrefix + randomUUID(), order: buttons.length }]
     })
   }
   update(id: unknown, value: unknown): Promise<ButtonSnapshot> {
     return this.change(async (buttons) => {
       const index = buttons.findIndex((button) => button.id === id)
       if (index < 0) throw new Error('Nút không còn tồn tại.')
-      const draft = validateDraft(value)
+      const draft = this.draftValidator(value)
       await assertTargetExists(draft)
       buttons[index] = { ...draft, id: buttons[index].id, order: index }
       return buttons
