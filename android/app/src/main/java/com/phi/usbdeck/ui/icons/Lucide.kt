@@ -33,6 +33,10 @@ object Lucide {
     val Plus by lazy {
         vector("plus", "M5 12h14", "M12 5v14")
     }
+    val ExternalLink by lazy {
+        vector("external-link", "M15 3h6v6", "M10 14 21 3",
+            "M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5")
+    }
     val Clock by lazy {
         vector("clock",
             "M2 12 a10 10 0 1 0 20 0 a10 10 0 1 0 -20 0",

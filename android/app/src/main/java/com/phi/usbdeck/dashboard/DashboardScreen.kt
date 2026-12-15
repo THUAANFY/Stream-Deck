@@ -48,6 +48,8 @@ fun DashboardScreen(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val overviewVisible = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
         pager.currentPage == 0 && pager.targetPage == 0 && !pager.isScrollInProgress
+    val musicTitlesVisible = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
+        pager.currentPage == 2 && pager.targetPage == 2 && !pager.isScrollInProgress
     val spectrumVisibilityCallback by rememberUpdatedState(onSpectrumVisibility)
     LaunchedEffect(overviewVisible) { spectrumVisibilityCallback(overviewVisible) }
     DisposableEffect(Unit) { onDispose { spectrumVisibilityCallback(false) } }
@@ -70,7 +72,10 @@ fun DashboardScreen(
                         header = { headerModifier -> ConnectionHeader(title, state, onConnect, headerModifier) })
                 }
                 else MusicShelf(state, onOpenMusic, Modifier.fillMaxSize().padding(horizontal = 14.dp),
-                    header = { headerModifier -> ConnectionHeader("Nhạc", state, onConnect, headerModifier, "music-header") })
+                    titlesActive = musicTitlesVisible,
+                    header = { headerModifier, pagination ->
+                        ConnectionHeader("Nhạc", state, onConnect, headerModifier, "music-header", pagination)
+                    })
             }
             DeckPageNavigation(pager, enabled = !sliderLocked, compact = compact,
                 modifier = Modifier.fillMaxWidth().height(if (compact) 28.dp else 32.dp))
@@ -132,14 +137,21 @@ private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -
 }
 
 @Composable
-private fun ConnectionHeader(title: String, state: UsbUiState, connect: () -> Unit, modifier: Modifier, tag: String = "deck-header") {
+private fun ConnectionHeader(title: String, state: UsbUiState, connect: () -> Unit, modifier: Modifier, tag: String = "deck-header",
+    titleAccessory: (@Composable () -> Unit)? = null) {
     val color = if (state.connection == UsbConnectionState.CONNECTED) DeckStyle.Accent else DeckStyle.SecondaryText
     BoxWithConstraints(modifier.testTag(tag)) {
         val statusWidth = minOf(124.dp, maxWidth * 0.20f)
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AdaptiveText(title, Modifier.weight(1f).fillMaxHeight(), 20.sp,
+            if (titleAccessory == null) AdaptiveText(title, Modifier.weight(1f).fillMaxHeight(), 20.sp,
                 style = MaterialTheme.typography.titleMedium)
+            else Row(Modifier.weight(1f).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AdaptiveText(title, Modifier.width(64.dp).fillMaxHeight(), 20.sp,
+                    style = MaterialTheme.typography.titleMedium)
+                titleAccessory()
+            }
             Row(Modifier.fillMaxHeight().semantics {
                 liveRegion = LiveRegionMode.Polite
                 contentDescription = listOfNotNull(state.connection.label, state.message).joinToString(". ")

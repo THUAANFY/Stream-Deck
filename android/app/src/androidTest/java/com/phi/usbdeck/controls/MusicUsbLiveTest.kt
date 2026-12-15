@@ -16,6 +16,37 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MusicUsbLiveTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @Test fun existingShelfOpensAnIdOnWindowsAndKeepsItsPlaceAfterReconnect() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveUsb") == "true")
+        lateinit var client: UsbDeckClient
+        compose.runOnIdle { client = MainActivity::class.java.getDeclaredField("usbClient").apply { isAccessible = true }.get(compose.activity) as UsbDeckClient }
+        compose.mainClock.autoAdvance = false
+        fun click(tag: String) {
+            compose.mainClock.advanceTimeBy(100)
+            compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick) { it() }
+            compose.mainClock.advanceTimeBy(650)
+        }
+        click("connect-usb")
+        compose.waitUntil(15000) { client.state.connection == UsbConnectionState.CONNECTED && client.state.music.isNotEmpty() }
+        val library = client.state.music
+        val quick = client.state.buttons
+        val id = library.minBy { it.order }.id
+        click("page-tab:2")
+        compose.onNodeWithTag("music-cover:$id", useUnmergedTree = true).assertIsDisplayed()
+        click("music-card:$id")
+        compose.waitUntil(12000) { id !in client.state.pendingMusicIds && client.state.musicFeedback[id] != null }
+        assertEquals(client.state.musicMessage, true, client.state.musicFeedback[id]?.ok)
+        compose.runOnIdle { client.disconnectForBackground() }
+        compose.onNodeWithTag("music-card:$id").assertIsNotEnabled()
+        assertEquals(library, client.state.music)
+        click("page-tab:0")
+        click("connect-usb")
+        compose.waitUntil(15000) { client.state.connection == UsbConnectionState.CONNECTED && client.state.music == library }
+        click("page-tab:2")
+        compose.onNodeWithTag("music-card:$id").assertIsEnabled()
+        assertEquals(quick, client.state.buttons)
+        android.util.Log.i("UsbDeckMusicLive", "EXISTING_SHELF_USB_PASS id=$id reconnect=true")
+    }
     @Test fun opensSavedMusicIdsAndRestoresBothLibrariesAfterReconnect() {
         val arguments = InstrumentationRegistry.getArguments()
         val songId = arguments.getString("songId")
