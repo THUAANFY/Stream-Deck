@@ -23,6 +23,7 @@ namespace UsbDeck.VolumeHelper
             if (args.Length == 1 && args[0] == "--system") { SystemFeatures.Run(); return; }
             if (args.Length == 1 && args[0] == "--system-media") { SystemFeatures.Run("media"); return; }
             if (args.Length == 1 && args[0] == "--system-brightness") { SystemFeatures.Run("brightness"); return; }
+            if (args.Length == 1 && args[0] == "--spectrum") { SpectrumLoopback.Run(); return; }
             var input = new BlockingCollection<string>(128);
             var reader = new Thread(() => {
                 try { string line; while ((line = Console.ReadLine()) != null) input.Add(line); }

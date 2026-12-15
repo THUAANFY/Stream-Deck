@@ -11,6 +11,9 @@ import com.phi.usbdeck.controls.MAX_LAYOUT_CHARS
 import com.phi.usbdeck.controls.validateLayout
 import com.phi.usbdeck.controls.MusicShortcut
 import com.phi.usbdeck.controls.validateMusicLibrary
+import com.phi.usbdeck.dashboard.SpectrumSignal
+import com.phi.usbdeck.dashboard.SPECTRUM_BAND_COUNT
+import com.phi.usbdeck.dashboard.SpectrumTiming
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -22,6 +25,8 @@ import org.json.JSONObject
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class UsbConnectionState(val label: String) {
     DISCONNECTED("Chưa kết nối"),
@@ -106,6 +111,7 @@ data class UsbUiState(
 
 /** UI state and timers run on the main thread; stale socket callbacks are ignored. */
 class UsbDeckClient {
+    val spectrum = SpectrumSignal()
     var state by mutableStateOf(UsbUiState())
         private set
 
@@ -151,6 +157,77 @@ class UsbDeckClient {
     private val mediaRequests = mutableMapOf<String, MediaRequest>()
     private data class ShortcutRequest(val actionId: String, val timer: Runnable)
     private val shortcutRequests = mutableMapOf<String, ShortcutRequest>()
+    private var spectrumVisible = false
+    private var spectrumSubscribed: Boolean? = null
+    private var spectrumRequestId: String? = null
+    private var spectrumTimeout: Runnable? = null
+    private var spectrumWatchStartedAt = 0L
+    private var spectrumClockOffset: Double? = null
+    private data class PendingSpectrum(val token: Long, val socket: WebSocket, val bands: List<Float>, val at: Long, val timing: SpectrumTiming?)
+    private val latestSpectrum = AtomicReference<PendingSpectrum?>(null)
+    private val spectrumQueued = AtomicBoolean(false)
+
+    fun setSpectrumVisible(visible: Boolean) {
+        if (disposed || visible == spectrumVisible) return
+        spectrumVisible = visible
+        if (!visible) spectrum.rest()
+        syncSpectrumWatch()
+    }
+
+    private fun syncSpectrumWatch() {
+        if (disposed || state.connection != UsbConnectionState.CONNECTED || spectrumSubscribed == spectrumVisible) return
+        spectrumTimeout?.let(handler::removeCallbacks)
+        val id = UUID.randomUUID().toString()
+        spectrumRequestId = id
+        spectrumSubscribed = spectrumVisible
+        spectrumWatchStartedAt = SystemClock.elapsedRealtime()
+        val payload = JSONObject().put("type", "watch_spectrum").put("requestId", id).put("enabled", spectrumVisible)
+        if (socket?.send(payload.toString()) != true) { spectrumSubscribed = null; spectrum.rest(); return }
+        spectrumTimeout = Runnable { finishSpectrumWatch(id, false) }.also { handler.postDelayed(it, 5000) }
+    }
+
+    private fun finishSpectrumWatch(id: String, ok: Boolean, serverTime: Double? = null, receivedAt: Long = SystemClock.elapsedRealtime()) {
+        if (id != spectrumRequestId) return
+        spectrumTimeout?.let(handler::removeCallbacks)
+        spectrumTimeout = null; spectrumRequestId = null
+        if (ok && serverTime != null && serverTime.isFinite()) {
+            val now = receivedAt
+            spectrumClockOffset = (spectrumWatchStartedAt + now) / 2.0 - serverTime
+            android.util.Log.d("UsbDeckSpectrumTiming", "stage=clock-sync at=$now rttMs=${now - spectrumWatchStartedAt}")
+        }
+        if (!ok) { spectrumSubscribed = null; spectrum.rest() }
+    }
+
+    private fun parseSpectrum(message: JSONObject): List<Float> {
+        val bands = message.getJSONArray("bands")
+        require(bands.length() == SPECTRUM_BAND_COUNT)
+        return (0 until bands.length()).map { index ->
+            val value = bands.opt(index)
+            require(value is Number && value.toDouble().isFinite() && value.toDouble() in 0.0..1.0)
+            value.toFloat()
+        }
+    }
+
+    private fun enqueueSpectrum(message: JSONObject, token: Long, webSocket: WebSocket) {
+        val bands = try { parseSpectrum(message) } catch (_: Exception) { List(SPECTRUM_BAND_COUNT) { 0f } }
+        val trace = message.optJSONObject("trace")
+        fun number(key: String): Double? = (trace?.opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        val timing = if (trace != null) {
+            val values = listOf("sequence", "processId", "capturedUtcMs", "producedUtcMs", "sentUtcMs", "onsetCount", "onsetUtcMs").map(::number)
+            if (values.all { it != null }) SpectrumTiming(values[0]!!.toLong(), values[1]!!.toLong(), values[2]!!,
+                values[3]!!, values[4]!!, values[5]!!.toLong(), values[6]!!) else null
+        } else null
+        latestSpectrum.set(PendingSpectrum(token, webSocket, bands, SystemClock.elapsedRealtime(), timing))
+        if (spectrumQueued.compareAndSet(false, true)) handler.post {
+            spectrumQueued.set(false)
+            val sample = latestSpectrum.getAndSet(null)
+            if (sample != null && !disposed && sample.token == generation && sample.socket === socket &&
+                state.connection == UsbConnectionState.CONNECTED && spectrumVisible && spectrumSubscribed == true) {
+                spectrum.update(sample.bands, sample.at, sample.timing?.copy(clockOffsetMs = spectrumClockOffset,
+                    dispatchMs = SystemClock.elapsedRealtime() - sample.at))
+            }
+        }
+    }
 
     fun connect() {
         if (disposed || !state.canConnect) return
@@ -178,7 +255,10 @@ class UsbDeckClient {
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    onCurrentSocket(webSocket) { handleMessage(text) }
+                    val receivedAt = SystemClock.elapsedRealtime()
+                    val packet = if (text.length <= 2048) try { JSONObject(text) } catch (_: JSONException) { null } else null
+                    if (packet?.opt("type") == "spectrum_state") { enqueueSpectrum(packet, token, webSocket); return }
+                    onCurrentSocket(webSocket) { handleMessage(text, receivedAt) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -573,7 +653,9 @@ class UsbDeckClient {
         state = state.copy(mediaPlaybackIntent = null)
     }
 
-    private fun handleMessage(text: String) {
+    private fun handleMessage(text: String) = handleMessage(text, SystemClock.elapsedRealtime())
+
+    private fun handleMessage(text: String, receivedAt: Long) {
         if (text.length > MAX_LAYOUT_CHARS) {
             endConnection("Lỗi: phản hồi từ Windows quá dài.")
             return
@@ -585,6 +667,9 @@ class UsbDeckClient {
             return
         }
         when (message.opt("type")) {
+            "spectrum_state" -> if (state.connection == UsbConnectionState.CONNECTED && spectrumVisible && spectrumSubscribed == true) {
+                try { spectrum.update(parseSpectrum(message)) } catch (_: Exception) { spectrum.rest() }
+            }
             "music_layout" -> if (state.connection == UsbConnectionState.CONNECTED) receiveMusic(message)
             "button_layout" -> if (state.connection == UsbConnectionState.CONNECTED) receiveLayout(message)
             "brightness_state" -> {
@@ -691,6 +776,7 @@ class UsbDeckClient {
                     helloTimeout?.let(handler::removeCallbacks)
                     helloTimeout = null
                     state = UsbUiState(connection = UsbConnectionState.CONNECTED, buttons = state.buttons, music = state.music)
+                    syncSpectrumWatch()
                 }
             }
             "result" -> {
@@ -702,6 +788,10 @@ class UsbDeckClient {
                 }
                 if (actionRequests.containsKey(requestId)) {
                     finishAction(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
+                if (requestId == spectrumRequestId) {
+                    finishSpectrumWatch(requestId, ok, (message.opt("serverTimeUtcMs") as? Number)?.toDouble(), receivedAt)
                     return
                 }
                 if (musicRequests.containsKey(requestId)) {
@@ -740,6 +830,10 @@ class UsbDeckClient {
     }
 
     private fun clearTimers() {
+        spectrumTimeout?.let(handler::removeCallbacks)
+        spectrumTimeout = null; spectrumRequestId = null; spectrumSubscribed = null
+        spectrumClockOffset = null
+        latestSpectrum.set(null); spectrumQueued.set(false); spectrum.rest()
         musicRequests.values.forEach { handler.removeCallbacks(it.timer) }
         musicRequests.clear()
         shortcutRequests.values.forEach { handler.removeCallbacks(it.timer) }
@@ -778,6 +872,7 @@ class UsbDeckClient {
     }
 
     fun disconnectForBackground() {
+        setSpectrumVisible(false)
         if (!state.canConnect) endConnection("Ứng dụng đã chuyển nền. Bấm Kết nối USB khi quay lại.")
     }
 

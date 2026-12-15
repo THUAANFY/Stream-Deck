@@ -6,6 +6,7 @@ import { startUsbServer } from './usb-server'
 import type { UsbStatus } from '../shared/usb'
 import { VolumeService, volumeHelperPath } from './volume-service'
 import { SystemService } from './system-service'
+import { SpectrumService } from './spectrum-service'
 import { pathToFileURL } from 'node:url'
 import { ButtonStore } from './button-store'
 import { MusicStore } from './music-store'
@@ -21,6 +22,7 @@ let usbServer: ReturnType<typeof startUsbServer> | undefined
 let quitting = false
 let volumeService: VolumeService | undefined
 let systemService: SystemService | undefined
+let spectrumService: SpectrumService | undefined
 let buttonStore: ButtonStore | undefined
 let musicStore: MusicStore | undefined
 const primaryInstance = app.requestSingleInstanceLock()
@@ -94,6 +96,9 @@ if (primaryInstance)
       volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
     )
     const icons = new IconStore(join(app.getPath('userData'), 'button-icons'), createThumbnail)
+    spectrumService = new SpectrumService(
+      volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
+    )
     buttonStore = new ButtonStore(join(app.getPath('userData'), 'buttons.json'), icons)
     await buttonStore.load()
     registerButtonIpc(
@@ -139,7 +144,8 @@ if (primaryInstance)
         (key, modifiers) => volumeService!.sendShortcut(key, modifiers),
         undefined,
         { openUrl: (url) => shell.openExternal(url), openShortcut: openApplicationShortcut }
-      )
+      ),
+      spectrumService
     )
 
     createWindow()
@@ -166,6 +172,7 @@ app.on('before-quit', (event) => {
     quitting = true
     void usbServer
       .close()
+      .then(() => spectrumService?.close())
       .then(() => buttonStore?.flush())
       .then(() => musicStore?.flush())
       .then(() => volumeService?.close())

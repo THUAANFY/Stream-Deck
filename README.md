@@ -12,6 +12,12 @@ Cấu hình Nhạc lưu riêng ở `app.getPath('userData')/music.json`, tối �
 
 WebSocket gửi `music_layout` với `items` gồm `id`, `label`, `order`, `source`, `icon` và `imageData` tùy chọn ngay khi kết nối và sau khi lưu. Android gửi `{"type":"open_music","requestId":"...","musicId":"..."}`; Windows tra ID trong kho Nhạc riêng rồi trả `result`. URL đích luôn ở Windows. Link chia sẻ có tham số được giữ sau khi bỏ khoảng trắng hai đầu.
 
+## Spectrum âm thanh
+
+Tổng quan có 20 cột phổ âm thanh dưới đồng hồ, phía trên pin/USB. Helper `--spectrum` đọc WASAPI loopback từ đầu ra mặc định (`eRender/eMultimedia`), tính FFT Hann chồng lấp theo sample rate: ở 48 kHz dùng 2048 mẫu (42,7 ms), bước 600 mẫu (12,5 ms). Các kênh được cộng theo năng lượng để stereo ngược pha không bị triệt tiêu. Bộ phát hiện tăng năng lượng bass/low-mid dùng nền thích ứng và chống lặp với bass kéo dài. Chỉ 20 mức 0–1 được gửi, khoảng 35 khung/giây; không dùng microphone, không ghi tệp hoặc truyền âm thanh thô.
+
+Android gửi `{"type":"watch_spectrum","requestId":"...","enabled":true}` khi Tổng quan thực sự ở tiền cảnh và dừng khi vuốt tab, rời app hoặc mất USB. Windows gửi `{"type":"spectrum_state","bands":[...]}` cho các kết nối đã đăng ký. Helper, Electron và Android chỉ giữ mẫu mới nhất; tunnel chậm bỏ khung spectrum để không làm chậm lệnh điều khiển. Electron chuyển tiếp ngay khi có khung mới (tối đa 40 Hz), không chờ một vòng polling nữa. Canvas dùng một vòng theo nhịp màn hình cho cả 20 cột: tăng 90% trong 8 ms, hạ 90% trong khoảng 100 ms (nhanh ở đầu, dịu gần đáy). Mẫu quá 120 ms trở về mục tiêu 0; mất USB thì hạ về nghỉ, rời Tổng quan thì dừng vòng vẽ. Spectrum có tiến trình riêng với Media/âm lượng/độ sáng; đầu ra mặc định được kiểm tra lại mỗi 500 ms trong lúc thu. Cách đo timestamp và kết quả lần kiểm tra luồng Windows nằm trong [chẩn đoán độ trễ](desktop/docs/spectrum-latency.md).
+
 ## Cấu trúc mã nguồn
 
 ```text

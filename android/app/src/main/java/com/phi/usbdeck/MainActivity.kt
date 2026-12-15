@@ -51,6 +51,8 @@ class MainActivity : ComponentActivity() {
                         onMediaAction = usbClient::runMediaAction,
                         onWindowsShortcut = usbClient::runWindowsShortcut,
                         onOpenMusic = usbClient::openMusic,
+                        spectrum = usbClient.spectrum,
+                        onSpectrumVisibility = usbClient::setSpectrumVisible,
                         modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                     )
                 }

@@ -14,7 +14,16 @@ async function waitFor(predicate, timeout = 2000) {
   }
 }
 
-async function start(t, launch = async () => {}, volume, actions, system, shortcuts, music) {
+async function start(
+  t,
+  launch = async () => {},
+  volume,
+  actions,
+  system,
+  shortcuts,
+  music,
+  spectrum
+) {
   const statuses = []
   const server = startUsbServer(
     (status) => statuses.push(status),
@@ -23,7 +32,8 @@ async function start(t, launch = async () => {}, volume, actions, system, shortc
     actions,
     system,
     shortcuts,
-    music
+    music,
+    spectrum
   )
   t.after(() => server.close())
   await waitFor(() => statuses.length > 0)
@@ -755,4 +765,47 @@ test('music snapshots and ID commands stay independent from existing buttons on 
   const next = await connect(t)
   assert.equal((await next.receive()).type, 'button_layout')
   assert.deepEqual(await next.receive(), { type: 'music_layout', items: [] })
+})
+
+test('spectrum captures only for explicit overview subscribers and stops after the last one leaves', async (t) => {
+  let publish
+  const watches = []
+  const spectrum = {
+    watch: (enabled) => watches.push(enabled),
+    subscribe: (listener) => {
+      publish = listener
+      return () => {
+        publish = undefined
+      }
+    },
+    close: async () => {}
+  }
+  await start(t, undefined, undefined, undefined, undefined, undefined, undefined, spectrum)
+  const first = await connect(t)
+  assert.deepEqual(watches, [])
+  first.socket.send(JSON.stringify({ type: 'watch_spectrum', requestId: 'invalid', enabled: 1 }))
+  assert.equal((await first.receive()).ok, false)
+  first.socket.send(JSON.stringify({ type: 'watch_spectrum', requestId: 'on', enabled: true }))
+  assert.deepEqual(await first.receive(), { type: 'spectrum_state', bands: Array(20).fill(0) })
+  assert.equal((await first.receive()).ok, true)
+  assert.equal(watches.at(-1), true)
+  const second = await connect(t)
+  const unwanted = []
+  second.socket.on('message', (raw) => unwanted.push(JSON.parse(raw.toString())))
+  publish(Array(20).fill(0.4))
+  assert.deepEqual(await first.receive(), { type: 'spectrum_state', bands: Array(20).fill(0.4) })
+  await delay(30)
+  assert.equal(unwanted.length, 0)
+  first.socket.send(JSON.stringify({ type: 'watch_spectrum', requestId: 'off', enabled: false }))
+  assert.equal((await first.receive()).type, 'spectrum_state')
+  assert.equal((await first.receive()).ok, true)
+  assert.equal(watches.at(-1), false)
+  second.socket.send(
+    JSON.stringify({ type: 'watch_spectrum', requestId: 'second-on', enabled: true })
+  )
+  assert.equal((await second.receive()).type, 'spectrum_state')
+  assert.equal((await second.receive()).ok, true)
+  assert.equal(watches.at(-1), true)
+  second.socket.terminate()
+  await waitFor(() => watches.at(-1) === false)
 })

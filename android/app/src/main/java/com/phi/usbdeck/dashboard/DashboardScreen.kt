@@ -21,6 +21,8 @@ import com.phi.usbdeck.controls.MAX_VISIBLE_BUTTONS
 import com.phi.usbdeck.controls.MusicShelf
 import com.phi.usbdeck.ui.icons.Lucide
 import com.phi.usbdeck.ui.theme.DeckStyle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 fun DashboardScreen(
@@ -35,11 +37,20 @@ fun DashboardScreen(
     onBrightnessChangeFinished: () -> Unit = {},
     onMediaAction: (String, String) -> Unit = { _, _ -> },
     onWindowsShortcut: (String) -> Unit = {},
-    onOpenMusic: (String) -> Unit = {}
+    onOpenMusic: (String) -> Unit = {},
+    spectrum: SpectrumSignal? = null,
+    onSpectrumVisibility: (Boolean) -> Unit = {}
 ) {
     val pager = rememberPagerState(initialPage = 0, pageCount = { 3 })
     var sliderTouched by remember { mutableStateOf(false) }
     val sliderLocked = sliderTouched || state.draggingVolume || state.draggingBrightness
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    val overviewVisible = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
+        pager.currentPage == 0 && pager.targetPage == 0 && !pager.isScrollInProgress
+    val spectrumVisibilityCallback by rememberUpdatedState(onSpectrumVisibility)
+    LaunchedEffect(overviewVisible) { spectrumVisibilityCallback(overviewVisible) }
+    DisposableEffect(Unit) { onDispose { spectrumVisibilityCallback(false) } }
     BoxWithConstraints(modifier.fillMaxSize().background(DeckStyle.Background)) {
         val compact = maxHeight < 320.dp
         val padding = if (compact) 6.dp else 12.dp
@@ -50,7 +61,8 @@ fun DashboardScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("deck-pager"),
                 pageSpacing = 14.dp, beyondViewportPageCount = 1, userScrollEnabled = !sliderLocked, key = { it }) { page ->
                 if (page == 0) OverviewPage(state, onConnect, onVolumeChange, onVolumeChangeFinished,
-                    onToggleMute, onBrightnessChange, onBrightnessChangeFinished, onMediaAction, onWindowsShortcut, { sliderTouched = it })
+                    onToggleMute, onBrightnessChange, onBrightnessChangeFinished, onMediaAction, onWindowsShortcut, { sliderTouched = it },
+                    spectrum, overviewVisible)
                 else if (page == 1) Box(Modifier.fillMaxSize().testTag("quick-controls-page")) {
                     val title = if (state.buttons.size > MAX_VISIBLE_BUTTONS) "Điều khiển nhanh · $MAX_VISIBLE_BUTTONS/${state.buttons.size}" else "Điều khiển nhanh"
                     QuickControls(state, onRunAction, Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -69,7 +81,8 @@ fun DashboardScreen(
 @Composable
 private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -> Unit,
     finish: () -> Unit, mute: () -> Unit, brightnessChange: (Int) -> Unit,
-    brightnessFinish: () -> Unit, mediaAction: (String, String) -> Unit, shortcut: (String) -> Unit, sliderTouch: (Boolean) -> Unit) {
+    brightnessFinish: () -> Unit, mediaAction: (String, String) -> Unit, shortcut: (String) -> Unit, sliderTouch: (Boolean) -> Unit,
+    spectrum: SpectrumSignal?, overviewVisible: Boolean) {
     BoxWithConstraints(Modifier.fillMaxSize().testTag("overview-page")) {
         val compact = maxHeight < 240.dp
         val gap = if (compact) 6.dp else 14.dp
@@ -93,7 +106,14 @@ private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -
                         Box(Modifier.fillMaxWidth().height(clockHeight).testTag("clock-card")) {
                             ClockWidget(Modifier.fillMaxSize())
                         }
-                        Spacer(Modifier.weight(1f))
+                        val spare = (bodyHeight - clockHeight - batteryHeight - usbHeight - statusGap).coerceAtLeast(0.dp)
+                        val spectrumHeight = minOf(52.dp, (spare - minOf(8.dp, spare * 0.3f)).coerceAtLeast(0.dp))
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            // Visibility controls the draw loop; the client clears its signal on
+                            // disconnect so the visible bars can finish falling without a jump.
+                            AudioSpectrum(spectrum, overviewVisible,
+                                Modifier.fillMaxWidth().height(spectrumHeight).align(Alignment.CenterStart))
+                        }
                         PhoneBatteryWidget(Modifier.fillMaxWidth().height(batteryHeight))
                         Spacer(Modifier.height(statusGap))
                         UsbStatus(state, connect, Modifier.fillMaxWidth().height(usbHeight))

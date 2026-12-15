@@ -5,6 +5,7 @@ import type { UsbStatus } from '../shared/usb'
 import type { VolumeController, VolumeState } from './volume-service'
 import type { ActionController } from './action-runner'
 import { isOverviewShortcut, type OverviewShortcuts } from './overview-shortcuts.ts'
+import { quietSpectrum, type SpectrumController } from './spectrum-service.ts'
 import type {
   BrightnessState,
   MediaAction,
@@ -41,7 +42,8 @@ export function startUsbServer(
   actions?: ActionController,
   system?: SystemController,
   shortcuts?: OverviewShortcuts,
-  music?: ActionController
+  music?: ActionController,
+  spectrum?: SpectrumController
 ): { close: () => Promise<void> } {
   const server = new WebSocketServer({
     host: HOST,
@@ -50,6 +52,7 @@ export function startUsbServer(
     perMessageDeflate: false
   })
   const alive = new Set<WebSocket>()
+  const spectrumClients = new Set<WebSocket>()
   let closed = false
   let failed = false
   let closing: Promise<void> | undefined
@@ -144,6 +147,21 @@ export function startUsbServer(
       for (const socket of server.clients)
         send(socket, { type: 'music_layout', items: music.layout() })
   })
+  const unsubscribeSpectrum = spectrum?.subscribe((bands, trace) => {
+    if (closed) return
+    const payload = JSON.stringify({
+      type: 'spectrum_state',
+      bands,
+      ...(trace ? { trace: { ...trace, sentUtcMs: Date.now() } } : {})
+    })
+    for (const socket of spectrumClients) {
+      // A slow tunnel drops visual frames, never queues stale animation behind controls.
+      if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 2048)
+        socket.send(payload, (error) => {
+          if (error) socket.terminate()
+        })
+    }
+  })
 
   server.on('listening', publishClients)
   server.on('error', (error: NodeJS.ErrnoException) => {
@@ -158,6 +176,7 @@ export function startUsbServer(
     for (const socket of server.clients) socket.terminate()
     volume?.watch(false)
     system?.watch(false)
+    spectrum?.watch(false)
   })
 
   server.on('connection', (socket) => {
@@ -168,6 +187,8 @@ export function startUsbServer(
     socket.on('pong', () => alive.add(socket))
     socket.on('close', () => {
       alive.delete(socket)
+      spectrumClients.delete(socket)
+      spectrum?.watch(spectrumClients.size > 0)
       publishClients()
       if (![...server.clients].some((client) => client.readyState === WebSocket.OPEN)) {
         volume?.watch(false)
@@ -247,8 +268,18 @@ export function startUsbServer(
         send(socket, { type: 'error', message: 'Thông điệp phải là một đối tượng JSON.' })
         return
       }
-      const { type, requestId, level, muted, buttonId, sessionId, action, actionId, musicId } =
-        message as Record<string, unknown>
+      const {
+        type,
+        requestId,
+        level,
+        muted,
+        buttonId,
+        sessionId,
+        action,
+        actionId,
+        musicId,
+        enabled
+      } = message as Record<string, unknown>
       if (
         typeof type !== 'string' ||
         typeof requestId !== 'string' ||
@@ -256,6 +287,23 @@ export function startUsbServer(
         requestId.length > 128
       ) {
         send(socket, { type: 'error', message: 'Thiếu hoặc sai kiểu type/requestId.' })
+        return
+      }
+      if (type === 'watch_spectrum') {
+        if (typeof enabled !== 'boolean' || !spectrum) {
+          send(socket, {
+            type: 'result',
+            requestId,
+            ok: false,
+            error: 'Spectrum không khả dụng hoặc enabled không hợp lệ.'
+          })
+          return
+        }
+        if (enabled) spectrumClients.add(socket)
+        else spectrumClients.delete(socket)
+        spectrum.watch(spectrumClients.size > 0)
+        send(socket, { type: 'spectrum_state', bands: quietSpectrum() })
+        send(socket, { type: 'result', requestId, ok: true, serverTimeUtcMs: Date.now() })
         return
       }
       if (type === 'windows_shortcut') {
@@ -557,6 +605,9 @@ export function startUsbServer(
         unsubscribeActions?.()
         unsubscribeMusic?.()
         unsubscribeSystem?.()
+        unsubscribeSpectrum?.()
+        spectrumClients.clear()
+        spectrum?.watch(false)
         volume?.watch(false)
         system?.watch(false)
         for (const socket of server.clients) socket.terminate()
