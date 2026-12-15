@@ -2,6 +2,21 @@
 
 Hai app chạy cục bộ qua cáp USB, dùng ADB reverse + WebSocket tại `127.0.0.1:8765`. Tạo nút mở liên kết hoặc phần mềm trên Windows, chọn ảnh icon riêng rồi bấm trên Android. Tổng quan gồm đồng hồ, media Windows, âm lượng, độ sáng màn hình chính và pin điện thoại. Trang Điều khiển nhanh giữ lưới 24 vị trí, gồm nút đã gán và ô giữ chỗ. Lịch tháng đã được bỏ khỏi giao diện. Công cụ và thư viện đều miễn phí.
 
+## Dùng bản Windows đã cài (không cần VS Code)
+
+Bộ cài: [`desktop/dist/usb-deck-1.0.1-setup.exe`](desktop/dist/usb-deck-1.0.1-setup.exe). Chạy file này để cài hoặc cập nhật cho tài khoản Windows hiện tại, sau đó mở **USB Deck** từ Start Menu hoặc shortcut Desktop. Bản cài kèm ADB; không cần Node.js, Android SDK, `npm run dev` hay thư mục mã nguồn để sử dụng.
+
+1. Mở **USB Deck** trên Windows. Chỉ chạy một bản Windows để tránh tranh cổng `8765`.
+2. Cắm cáp dữ liệu, bật USB debugging và xác nhận tin cậy trên điện thoại.
+3. App Windows tự nhận điện thoại và tạo ADB reverse. Khi thấy **USB đã sẵn sàng**, mở USB Deck trên Android và bấm **Kết nối USB**. Không cần chạy lệnh.
+4. Sau khi rút/cắm lại, Windows tự khôi phục mapping; bấm **Kết nối USB** lại trên điện thoại.
+
+Lần đầu phải bật USB debugging và chấp nhận tin cậy trên Android. Nếu báo chưa được cấp quyền, mở khóa điện thoại để xác nhận. Chỉ cắm một điện thoại USB khi sử dụng. Máy Windows mới vẫn cần driver USB của nhà sản xuất nếu Windows chưa nhận thiết bị.
+
+Cấu hình và bản sao ảnh tiếp tục nằm trong `%APPDATA%\USB Deck`; bản cài giữ nguyên dữ liệu cũ. APK hiện tại: [`android/app/build/outputs/apk/debug/app-debug.apk`](android/app/build/outputs/apk/debug/app-debug.apk). Samsung đang có đúng APK này, không cần cài lại.
+
+Chi tiết đóng gói và các mục đã kiểm tra: [bản Windows dùng hằng ngày](desktop/docs/windows-daily-release.md).
+
 ## Thư viện Nhạc
 
 Windows có hai tab: **Điều khiển nhanh** giữ nguyên mọi nút cũ (kể cả URL), và **Nhạc** là thư viện liên kết độc lập, ban đầu trống. Bấm **Thêm nhạc**, nhập tên, URL HTTP/HTTPS và chọn ảnh PNG/JPG/WebP nếu muốn. Có thể sửa, xóa và đổi thứ tự trong tab Nhạc; danh sách dài được phân trang theo chiều cao cửa sổ.
@@ -51,7 +66,7 @@ Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 npm.cmd run dev
 ```
 
-Các script `predev`, `prestart`, `prebuild`, `pretest` tự build helper nếu cần. Script dùng `csc.exe` của .NET Framework 4.x trên Windows; không cần .NET SDK. Đóng desktop trước khi sửa/build lại C# để tránh khóa file helper. Helper ở `desktop/resources/volume-helper/`, được Git bỏ qua. Không thay các script đóng gói hiện có; chưa kiểm tra lại đóng gói trong lần cập nhật này.
+Các script `predev`, `prestart`, `prebuild`, `pretest` tự build helper nếu cần. Script dùng `csc.exe` của .NET Framework 4.x trên Windows; không cần .NET SDK. Đóng desktop trước khi sửa/build lại C# để tránh khóa file helper. Helper ở `desktop/resources/volume-helper/`, được Git bỏ qua. Đóng gói Windows bằng `npm.cmd run build:win`; kết quả kiểm tra bản cài nằm trong [hướng dẫn bản Windows](desktop/docs/windows-daily-release.md).
 
 ```powershell
 cd D:\CaNhan\Stream-Deck\android
@@ -65,27 +80,21 @@ APK: `android/app/build/outputs/apk/debug/app-debug.apk`. Giữ Kotlin/Compose C
 
 ## Kết nối USB
 
-1. Chạy desktop bằng `npm.cmd run dev`, chỉ mở một phiên USB Deck.
+1. Mở bản cài USB Deck từ Start Menu. Khi phát triển mã nguồn mới dùng `npm.cmd run dev`; chỉ mở một phiên USB Deck.
 2. Cắm cáp truyền dữ liệu, bật USB debugging, mở khóa Android và xác nhận khóa RSA.
-3. Trong PowerShell khác:
+3. Windows tự nhận điện thoại và tạo mapping `tcp:8765`. Không cần mở PowerShell.
 
-   ```powershell
-   $env:Path = "$env:LOCALAPPDATA\Android\Sdk\platform-tools;$env:Path"
-   adb devices -l
-   adb -d reverse tcp:8765 tcp:8765
-   adb -d reverse --list
-   ```
-
-4. Cài APK và mở app:
+4. Mở USB Deck trên Android. Chỉ khi cần cài lại APK thủ công mới dùng các lệnh dành cho phát triển sau:
 
    ```powershell
    cd D:\CaNhan\Stream-Deck
-   adb -d install --no-streaming -r .\android\app\build\outputs\apk\debug\app-debug.apk
-   adb -d shell am start -W -n com.phi.usbdeck/.MainActivity
+   $adb = "$env:LOCALAPPDATA\Programs\usb-deck\resources\platform-tools\adb.exe"
+   & $adb -d install --no-streaming -r .\android\app\build\outputs\apk\debug\app-debug.apk
+   & $adb -d shell am start -W -n com.phi.usbdeck/.MainActivity
    ```
 
 5. Bấm **Kết nối USB**, chờ trạng thái kết nối và âm lượng được đồng bộ. Vuốt sang trang **Điều khiển nhanh** rồi bấm nút đã tạo trên Windows.
-6. Khi rút cáp, bố cục được giữ nhưng các nút bị khóa. Cắm lại, kiểm tra/tạo lại mapping rồi kết nối thủ công. Chuyển app Android sang nền cũng đóng kết nối. Các widget điện thoại vẫn chạy độc lập.
+6. Khi rút cáp, bố cục được giữ nhưng các nút bị khóa. Cắm lại, Windows tự tạo lại mapping rồi bạn bấm **Kết nối USB** trên điện thoại. Chuyển app Android sang nền cũng đóng kết nối. Các widget điện thoại vẫn chạy độc lập.
 
 ## Tạo và sửa nút
 

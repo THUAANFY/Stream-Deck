@@ -6,6 +6,7 @@ files:
   - '!native/**'
   - '!scripts/**'
   - '!resources/volume-helper/**'
+  - '!resources/platform-tools/**'
   - '!tests/**'
   - '!**/.vscode/*'
   - '!src/*'
@@ -18,6 +19,8 @@ asarUnpack:
 extraResources:
   - from: resources/volume-helper
     to: volume-helper
+  - from: resources/platform-tools
+    to: platform-tools
 win:
   executableName: USB Deck
 nsis:

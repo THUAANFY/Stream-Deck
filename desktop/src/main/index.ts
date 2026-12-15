@@ -16,8 +16,21 @@ import { IconStore } from './icon-store'
 import { createThumbnail } from './native-images'
 import { openApplicationShortcut } from './windows-actions'
 import { createOverviewShortcuts } from './overview-shortcuts'
+import { AdbService, adbExecutablePath, adbRunner, type AdbStatus } from './adb-service'
 
 let usbStatus: UsbStatus = { state: 'waiting' }
+let serverStatus: UsbStatus = { state: 'waiting' }
+let adbStatus: AdbStatus | undefined
+let adbService: AdbService | undefined
+function publishUsbStatus(): void {
+  usbStatus =
+    serverStatus.state !== 'waiting' || !adbStatus
+      ? serverStatus
+      : { state: adbStatus.state === 'error' ? 'error' : 'waiting', message: adbStatus.message }
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send('usb:status', usbStatus)
+  }
+}
 let usbServer: ReturnType<typeof startUsbServer> | undefined
 let quitting = false
 let volumeService: VolumeService | undefined
@@ -128,10 +141,8 @@ if (primaryInstance)
     )
     usbServer = startUsbServer(
       (status) => {
-        usbStatus = status
-        for (const window of BrowserWindow.getAllWindows()) {
-          if (!window.isDestroyed()) window.webContents.send('usb:status', status)
-        }
+        serverStatus = status
+        publishUsbStatus()
       },
       undefined,
       volumeService,
@@ -147,6 +158,17 @@ if (primaryInstance)
       ),
       spectrumService
     )
+
+    if (process.platform === 'win32') {
+      adbService = new AdbService(
+        adbRunner(adbExecutablePath(app.isPackaged, app.getAppPath(), process.resourcesPath)),
+        (status) => {
+          adbStatus = status
+          publishUsbStatus()
+        }
+      )
+      adbService.start()
+    }
 
     createWindow()
 
@@ -170,8 +192,7 @@ app.on('before-quit', (event) => {
   if (usbServer && !quitting) {
     event.preventDefault()
     quitting = true
-    void usbServer
-      .close()
+    void Promise.all([usbServer.close(), adbService?.close()])
       .then(() => spectrumService?.close())
       .then(() => buttonStore?.flush())
       .then(() => musicStore?.flush())
