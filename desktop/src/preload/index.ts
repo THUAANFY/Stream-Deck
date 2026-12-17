@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { UsbApi, UsbStatus } from '../shared/usb'
 import type { ButtonsApi, ButtonSnapshot } from '../shared/buttons'
+import type { AndroidInstallerApi, AndroidInstallSnapshot } from '../shared/android-installer'
 
 // Custom APIs for renderer
 const usb: UsbApi = {
@@ -44,7 +45,23 @@ const music = {
     return () => ipcRenderer.removeListener('music:changed', listener)
   }
 }
-const api = { usb, buttons, music }
+const androidInstaller: AndroidInstallerApi = {
+  getSnapshot: () => ipcRenderer.invoke('android-install:get'),
+  inspect: () => ipcRenderer.invoke('android-install:inspect'),
+  selectDevice: (serial) => ipcRenderer.invoke('android-install:select-device', serial),
+  install: (serial) => ipcRenderer.invoke('android-install:install', serial),
+  setupUsb: (serial) => ipcRenderer.invoke('android-install:setup-usb', serial),
+  launch: (serial) => ipcRenderer.invoke('android-install:launch', serial),
+  selectAdb: () => ipcRenderer.invoke('android-install:select-adb'),
+  openPlatformTools: () => ipcRenderer.invoke('android-install:platform-tools'),
+  onChange: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: AndroidInstallSnapshot): void =>
+      callback(state)
+    ipcRenderer.on('android-install:changed', listener)
+    return () => ipcRenderer.removeListener('android-install:changed', listener)
+  }
+}
+const api = { usb, buttons, music, androidInstaller }
 
 // Use `contextBridge` APIs to expose Electron APIs to
 // renderer only if context isolation is enabled, otherwise

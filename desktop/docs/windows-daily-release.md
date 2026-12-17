@@ -16,7 +16,7 @@ Người dùng không cần mở VS Code, chạy npm, mở PowerShell hoặc cà
 
 1. Mở USB Deck trên Windows, cắm cáp dữ liệu, bật USB debugging và chấp nhận tin cậy máy tính trên điện thoại.
 2. Chờ Windows báo **USB đã sẵn sàng**. App tự khởi động ADB ở nền và tạo mapping đúng điện thoại USB.
-3. Mở USB Deck trên Android, bấm **Kết nối USB**. Sau khi rút/cắm lại, app Windows tự khôi phục mapping; chỉ cần bấm kết nối lại trên điện thoại.
+3. Mở USB Deck trên Android, bấm **Kết n`ối USB**. Sau khi rút/cắm lại, app Windows tự khôi phục mapping; chỉ cần bấm kết nối lại trên điện thoại.
 
 Nếu chưa được cấp quyền, mở khóa điện thoại và chấp nhận USB debugging. Nếu có nhiều điện thoại USB, chỉ giữ lại điện thoại dùng USB Deck. Máy tính mới có thể cần driver USB của hãng điện thoại. Nếu cổng bận, đóng bản USB Deck dev hoặc bản Windows khác trước khi mở bản cài.
 

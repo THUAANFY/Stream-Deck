@@ -18,6 +18,41 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class MediaClientDeviceTest {
+    @Test fun optionalArtworkUpdatesByRevisionAndBadArtworkDoesNotLoseMedia() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val image = InstrumentationRegistry.getArguments().getString("mediaThumbnail") ?: mediaArtworkFixture("mediaThumbnail")
+        val receive = UsbDeckClient::class.java.getDeclaredMethod("handleMessage", String::class.java).apply { isAccessible = true }
+        instrumentation.runOnMainSync {
+            val client = UsbDeckClient()
+            try {
+                fun message(revision: Int, title: String, thumbnail: Any? = null) = JSONObject()
+                    .put("type", "media_state").put("hasSession", true).put("title", title)
+                    .put("artist", "").put("source", "Chrome").put("playback", "playing")
+                    .put("sessionId", "current").put("revision", revision).apply { if (thumbnail != null) put("thumbnail", thumbnail) }.toString()
+                receive.invoke(client, message(1, "Tiêu đề có trước ảnh"))
+                assertEquals("Tiêu đề có trước ảnh", client.state.media?.title)
+                assertNull(client.state.media?.thumbnail)
+                if (image != null) {
+                    receive.invoke(client, message(2, "Tiêu đề có trước ảnh", image))
+                    assertEquals(image, client.state.media?.thumbnail)
+                    receive.invoke(client, message(1, "Cũ"))
+                    assertEquals(image, client.state.media?.thumbnail)
+                    receive.invoke(client, message(3, "Tiêu đề có trước ảnh"))
+                    assertEquals(image, client.state.media?.thumbnail)
+                    receive.invoke(client, JSONObject(message(4, "Tiêu đề có trước ảnh")).put("thumbnail", JSONObject.NULL).toString())
+                    assertNull(client.state.media?.thumbnail)
+                }
+                receive.invoke(client, message(5, "Bài mới", "bad image"))
+                assertEquals("Bài mới", client.state.media?.title)
+                assertNull(client.state.media?.thumbnail)
+                receive.invoke(client, message(6, "Bài khác", 42))
+                assertEquals("Bài khác", client.state.media?.title)
+                assertNull(client.state.media?.thumbnail)
+                assertNull(client.state.mediaError)
+            } finally { client.close() }
+        }
+    }
+
     @Test fun acknowledgementsTimeoutsAndSessionChangesReleaseOnlyTheirOwnControls() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val sent = mutableListOf<JSONObject>()
@@ -83,10 +118,19 @@ class MediaClientDeviceTest {
             }
             instrumentation.runOnMainSync {
                 assertFalse(waiting)
-                assertTrue(client.state.mediaMessage!!.contains("Quá thời gian"))
+                assertTrue(client.state.mediaMessage!!.contains("Windows đã nhận lệnh"))
+                assertFalse(client.state.mediaMessage!!.contains("Quá thời gian"))
                 assertNull(client.state.mediaPlaybackIntent)
                 assertEquals("paused", client.state.displayedMediaPlayback)
                 assertTrue(client.state.canControlMedia("play"))
+                client.runMediaAction("session-a", "play") // A missing acknowledgement is still a real timeout.
+                val pending = UsbDeckClient::class.java.getDeclaredField("mediaRequests").apply { isAccessible = true }.get(client) as Map<*, *>
+                val request = pending.values.single()!!
+                val timer = request.javaClass.getDeclaredField("timer").apply { isAccessible = true }.get(request) as Runnable
+                timer.run()
+                assertTrue(client.state.mediaMessage!!.contains("Quá thời gian"))
+                assertTrue(client.state.pendingMediaControls.isEmpty())
+                assertNull(client.state.mediaPlaybackIntent)
                 client.runMediaAction("session-a", "play")
                 val lateId = sent.last().getString("requestId")
                 receive.invoke(client, stateMessage("session-b", "paused", 6))

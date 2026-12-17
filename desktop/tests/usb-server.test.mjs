@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { WebSocket } from 'ws'
 import { startUsbServer } from '../src/main/usb-server.ts'
+import { emptyPerformance } from '../src/main/performance-service.ts'
 
 async function waitFor(predicate, timeout = 2000) {
   const deadline = Date.now() + timeout
@@ -14,6 +15,59 @@ async function waitFor(predicate, timeout = 2000) {
   }
 }
 
+test('performance is opt-in per client, sends initial state, and stops after hide/disconnect', async (t) => {
+  const watches = []
+  let publish
+  const snapshot = { ...emptyPerformance(), streamId: 'wire-test', sequence: 1 }
+  const performance = {
+    watch: (enabled) => watches.push(enabled),
+    snapshot: () => snapshot,
+    subscribe: (listener) => {
+      publish = listener
+      return () => {
+        publish = undefined
+      }
+    },
+    close: async () => {}
+  }
+  const { server } = await start(
+    t,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    performance
+  )
+  const first = await connect(t)
+  assert.deepEqual(watches, [])
+  first.socket.send(JSON.stringify({ type: 'watch_performance', requestId: 'on', enabled: true }))
+  assert.deepEqual(await first.receive(), { type: 'performance_state', ...snapshot })
+  assert.equal((await first.receive()).ok, true)
+  assert.equal(watches.at(-1), true)
+  const second = await connect(t)
+  const unexpected = []
+  second.socket.on('message', (raw) => unexpected.push(JSON.parse(raw.toString())))
+  publish({ ...snapshot, sequence: 2 })
+  assert.equal((await first.receive()).sequence, 2)
+  await delay(30)
+  assert.deepEqual(unexpected, [])
+  first.socket.send(JSON.stringify({ type: 'watch_performance', requestId: 'off', enabled: false }))
+  assert.equal((await first.receive()).ok, true)
+  assert.equal(watches.at(-1), false)
+  second.socket.send(JSON.stringify({ type: 'watch_performance', requestId: 'on2', enabled: true }))
+  assert.equal((await second.receive()).type, 'performance_state')
+  assert.equal((await second.receive()).ok, true)
+  assert.equal(watches.at(-1), true)
+  second.socket.terminate()
+  await waitFor(() => watches.at(-1) === false)
+  await server.close()
+  assert.equal(publish, undefined)
+})
+
 async function start(
   t,
   launch = async () => {},
@@ -22,7 +76,9 @@ async function start(
   system,
   shortcuts,
   music,
-  spectrum
+  spectrum,
+  microphone,
+  performance
 ) {
   const statuses = []
   const server = startUsbServer(
@@ -33,7 +89,9 @@ async function start(
     system,
     shortcuts,
     music,
-    spectrum
+    spectrum,
+    microphone,
+    performance
   )
   t.after(() => server.close())
   await waitFor(() => statuses.length > 0)
@@ -42,7 +100,8 @@ async function start(
 }
 
 async function connect(t, options = {}) {
-  const socket = new WebSocket('ws://127.0.0.1:8765', options)
+  const { receiveDevices = false, ...socketOptions } = options
+  const socket = new WebSocket('ws://127.0.0.1:8765', socketOptions)
   socket.on('error', () => {})
   const messages = on(socket, 'message', { signal: AbortSignal.timeout(15000) })
   t.after(async () => {
@@ -50,7 +109,12 @@ async function connect(t, options = {}) {
     await messages.return()
   })
   await once(socket, 'open')
-  const receive = async () => JSON.parse((await messages.next()).value[0].toString())
+  const receive = async () => {
+    while (true) {
+      const value = JSON.parse((await messages.next()).value[0].toString())
+      if (receiveDevices || value.type !== 'device_state') return value
+    }
+  }
   assert.deepEqual(await receive(), { type: 'hello' })
   return { socket, receive }
 }
@@ -579,6 +643,13 @@ test('media controls preserve the displayed session, validate actions, refresh e
   const snapshot = await until((m) => m.type === 'media_state')
   assert.equal(snapshot.canNext, false)
   assert.equal(snapshot.sessionId, 'session-a')
+  const image = 'data:image/jpeg;base64,/9j/AA=='
+  current = { ...current, thumbnail: image, revision: current.revision + 1 }
+  onMedia(current)
+  assert.equal(
+    (await until((m) => m.type === 'media_state' && m.revision === current.revision)).thumbnail,
+    image
+  )
   for (const invalid of [
     { action: 'toggle', sessionId: 'session-a' },
     { action: 'play', sessionId: 42 },
@@ -597,7 +668,9 @@ test('media controls preserve the displayed session, validate actions, refresh e
       action: 'pause'
     })
   )
-  assert.equal((await until((m) => m.type === 'media_state')).playback, 'paused')
+  const paused = await until((m) => m.type === 'media_state')
+  assert.equal(paused.playback, 'paused')
+  assert.equal(Object.hasOwn(paused, 'thumbnail'), false, 'playback does not resend artwork')
   assert.equal((await until((m) => m.requestId === 'pause-a')).ok, true)
   socket.send(
     JSON.stringify({
@@ -617,7 +690,13 @@ test('media controls preserve the displayed session, validate actions, refresh e
     revision: current.revision + 1
   }
   onMedia(current)
-  assert.equal((await until((m) => m.type === 'media_state')).sessionId, 'session-b')
+  const changedSession = await until((m) => m.type === 'media_state')
+  assert.equal(changedSession.sessionId, 'session-b')
+  assert.equal(
+    changedSession.thumbnail,
+    image,
+    'a new session receives a complete artwork snapshot'
+  )
   socket.send(
     JSON.stringify({
       type: 'media_control',
@@ -808,4 +887,78 @@ test('spectrum captures only for explicit overview subscribers and stops after t
   assert.equal(watches.at(-1), true)
   second.socket.terminate()
   await waitFor(() => watches.at(-1) === false)
+})
+
+test('microphone snapshots, toggles, errors and reconnect stay separate from speakers; camera never sends keys', async (t) => {
+  const mic = new FakeVolume()
+  const speakers = new FakeVolume()
+  let shortcuts = 0
+  const { server } = await start(
+    t,
+    undefined,
+    speakers,
+    undefined,
+    undefined,
+    {
+      run: async () => {
+        shortcuts++
+      }
+    },
+    undefined,
+    undefined,
+    mic
+  )
+  const { socket, receive } = await connect(t, { receiveDevices: true })
+  const measured = await receiveUntil(
+    receive,
+    (m) => m.type === 'device_state' && m.microphone.available
+  )
+  assert.equal(measured.microphone.muted, false)
+  assert.equal(measured.camera.available, false)
+  assert.equal(measured.camera.active, null)
+  socket.send(
+    JSON.stringify({ type: 'device_control', requestId: 'mic-1', actionId: 'toggle_microphone' })
+  )
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'mic-1')).ok, true)
+  assert.equal(mic.current.muted, true)
+  assert.deepEqual(speakers.writes, [])
+  socket.send(
+    JSON.stringify({ type: 'device_control', requestId: 'camera', actionId: 'toggle_camera' })
+  )
+  const camera = await receiveUntil(receive, (m) => m.requestId === 'camera')
+  assert.equal(camera.ok, false)
+  assert.equal(camera.error, 'Lệnh thiết bị không hợp lệ')
+  assert.equal(shortcuts, 0)
+  socket.send(JSON.stringify({ type: 'device_control', requestId: 'bad', actionId: 'arbitrary' }))
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'bad')).ok, false)
+  mic.failure = 'Không có mic mặc định khả dụng trên Windows.'
+  socket.send(
+    JSON.stringify({ type: 'device_control', requestId: 'missing', actionId: 'toggle_microphone' })
+  )
+  const missing = await receiveUntil(
+    receive,
+    (m) => m.type === 'device_state' && m.microphone.reason === mic.failure
+  )
+  assert.equal(missing.microphone.available, false)
+  assert.equal(missing.microphone.muted, null)
+  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'missing')).ok, false)
+  mic.failure = undefined
+  mic.emit({ muted: false })
+  assert.equal(
+    (await receiveUntil(receive, (m) => m.type === 'device_state' && m.microphone.available))
+      .microphone.muted,
+    false
+  )
+  socket.close()
+  await once(socket, 'close')
+  await waitFor(() => mic.watching.at(-1) === false)
+  const second = await connect(t, { receiveDevices: true })
+  assert.equal(
+    (await receiveUntil(second.receive, (m) => m.type === 'device_state' && m.microphone.available))
+      .microphone.muted,
+    false
+  )
+  await server.close()
+  assert.equal(mic.watching.at(-1), false)
+  assert.equal(mic.listeners.size, 0)
 })

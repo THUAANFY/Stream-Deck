@@ -78,7 +78,7 @@ class OverviewDeviceTest {
         assertTrue(dateBounds.top > timeBounds.bottom && dateBounds.bottom <= clockBounds.bottom)
         assertTrue((battery.top - clockBounds.bottom).value >= 8f)
         assertTrue((usb.top - battery.bottom).value in 4f..7f)
-        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
+        val shortcuts = compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot()
         assertEquals(shortcuts.bottom.value, usb.bottom.value, 1f)
         val batteryBar = compose.onNodeWithTag("battery-level").getUnclippedBoundsInRoot()
         assertEquals(battery.left, batteryBar.left)
@@ -104,8 +104,8 @@ class OverviewDeviceTest {
         compose.onNodeWithTag("brightness-percent").onChild().assertTextEquals("0%")
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithTag("media-title").performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertTrue(layouts.single().lineCount <= 2)
-        assertTrue(layouts.single().isLineEllipsized(layouts.single().lineCount - 1))
+        assertEquals(1, layouts.single().lineCount)
+        assertFalse(layouts.single().isLineEllipsized(0)) // The existing title uses marquee, not ellipsis.
         compose.runOnIdle { state.value = state.value.copy(volume = ComputerVolume(100, false, 2),
             brightness = ComputerBrightness(true, 100, "Màn hình chính", null, 2)) }
         compose.onNodeWithTag("volume-percent").onChild().assertTextEquals("100%")
@@ -203,7 +203,8 @@ class OverviewDeviceTest {
         assertEquals(DeckStyle.Text, label.single().layoutInput.style.color)
         assertEquals(DeckFonts.Content, label.single().layoutInput.style.fontFamily)
         compose.onNodeWithTag("quick-placeholder:23").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Trang 4").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Trang 4").assertExists()
+        compose.onNodeWithContentDescription("Trang 5").assertDoesNotExist()
     }
 
     @Test fun compactBatteryUsbCardFitsFullBatteryAndReconnectWithoutChangingPositions() {

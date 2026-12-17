@@ -39,9 +39,11 @@ fun DashboardScreen(
     onWindowsShortcut: (String) -> Unit = {},
     onOpenMusic: (String) -> Unit = {},
     spectrum: SpectrumSignal? = null,
-    onSpectrumVisibility: (Boolean) -> Unit = {}
+    onSpectrumVisibility: (Boolean) -> Unit = {},
+    onDeviceAction: (String) -> Unit = {},
+    onPerformanceVisibility: (Boolean) -> Unit = {}
 ) {
-    val pager = rememberPagerState(initialPage = 0, pageCount = { 3 })
+    val pager = rememberPagerState(initialPage = 0, pageCount = { 4 })
     var sliderTouched by remember { mutableStateOf(false) }
     val sliderLocked = sliderTouched || state.draggingVolume || state.draggingBrightness
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -53,6 +55,11 @@ fun DashboardScreen(
     val spectrumVisibilityCallback by rememberUpdatedState(onSpectrumVisibility)
     LaunchedEffect(overviewVisible) { spectrumVisibilityCallback(overviewVisible) }
     DisposableEffect(Unit) { onDispose { spectrumVisibilityCallback(false) } }
+    val performanceVisible = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
+        pager.currentPage == 3 && pager.targetPage == 3 && !pager.isScrollInProgress
+    val performanceVisibilityCallback by rememberUpdatedState(onPerformanceVisibility)
+    LaunchedEffect(performanceVisible) { performanceVisibilityCallback(performanceVisible) }
+    DisposableEffect(Unit) { onDispose { performanceVisibilityCallback(false) } }
     BoxWithConstraints(modifier.fillMaxSize().background(DeckStyle.Background)) {
         val compact = maxHeight < 320.dp
         val padding = if (compact) 6.dp else 12.dp
@@ -64,18 +71,21 @@ fun DashboardScreen(
                 pageSpacing = 14.dp, beyondViewportPageCount = 1, userScrollEnabled = !sliderLocked, key = { it }) { page ->
                 if (page == 0) OverviewPage(state, onConnect, onVolumeChange, onVolumeChangeFinished,
                     onToggleMute, onBrightnessChange, onBrightnessChangeFinished, onMediaAction, onWindowsShortcut, { sliderTouched = it },
-                    spectrum, overviewVisible)
+                    spectrum, overviewVisible, onDeviceAction)
                 else if (page == 1) Box(Modifier.fillMaxSize().testTag("quick-controls-page")) {
                     val title = if (state.buttons.size > MAX_VISIBLE_BUTTONS) "Điều khiển nhanh · $MAX_VISIBLE_BUTTONS/${state.buttons.size}" else "Điều khiển nhanh"
                     QuickControls(state, onRunAction, Modifier.fillMaxSize().padding(horizontal = 14.dp),
                         headerHeight = if (compact) 32.dp else 40.dp, headerSpacing = gap,
                         header = { headerModifier -> ConnectionHeader(title, state, onConnect, headerModifier) })
                 }
-                else MusicShelf(state, onOpenMusic, Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                else if (page == 2) MusicShelf(state, onOpenMusic, Modifier.fillMaxSize().padding(horizontal = 14.dp),
                     titlesActive = musicTitlesVisible,
                     header = { headerModifier, pagination ->
                         ConnectionHeader("Nhạc", state, onConnect, headerModifier, "music-header", pagination)
                     })
+                else PerformancePage(state, Modifier.fillMaxSize().padding(horizontal = 14.dp)) { headerModifier ->
+                    ConnectionHeader("Hiệu năng", state, onConnect, headerModifier, "performance-header")
+                }
             }
             DeckPageNavigation(pager, enabled = !sliderLocked, compact = compact,
                 modifier = Modifier.fillMaxWidth().height(if (compact) 28.dp else 32.dp))
@@ -87,7 +97,7 @@ fun DashboardScreen(
 private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -> Unit,
     finish: () -> Unit, mute: () -> Unit, brightnessChange: (Int) -> Unit,
     brightnessFinish: () -> Unit, mediaAction: (String, String) -> Unit, shortcut: (String) -> Unit, sliderTouch: (Boolean) -> Unit,
-    spectrum: SpectrumSignal?, overviewVisible: Boolean) {
+    spectrum: SpectrumSignal?, overviewVisible: Boolean, deviceAction: (String) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().testTag("overview-page")) {
         val compact = maxHeight < 240.dp
         val gap = if (compact) 6.dp else 14.dp
@@ -125,7 +135,7 @@ private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -
                     }
                 }
                 MediaWidget(state, Modifier.weight(0.40f).fillMaxHeight(), mediaAction, contentPadding = if (compact) 2.dp else 6.dp,
-                    onShortcut = shortcut)
+                    onShortcut = shortcut, onDeviceAction = deviceAction)
                 Row(Modifier.weight(0.32f).fillMaxHeight().testTag("mixer-zone"),
                     horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp)) {
                     VolumeControls(state, change, finish, mute, sliderTouch, Modifier.weight(1f).fillMaxHeight())

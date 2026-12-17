@@ -16,7 +16,7 @@ export function adbExecutablePath(
   return join(packaged ? resourcesPath : join(appPath, 'resources'), 'platform-tools', 'adb.exe')
 }
 
-export function adbRunner(executable: string): RunAdb {
+export function adbRunner(executable: string, timeoutMs = 5000): RunAdb {
   return (args) => {
     // The daemon must not inherit execFile's capture pipes. On Windows those handles
     // can keep startup pending until its timeout, disrupting the newly opened tunnel.
@@ -46,9 +46,14 @@ export function adbRunner(executable: string): RunAdb {
       execFile(
         executable,
         args,
-        { windowsHide: true, shell: false, timeout: 5000, maxBuffer: 128 * 1024 },
+        { windowsHide: true, shell: false, timeout: timeoutMs, maxBuffer: 128 * 1024 },
         (error, stdout, stderr) => {
-          if (error) reject(new Error(`${error.message}\n${stderr}`))
+          if (error)
+            reject(
+              new Error(
+                `${error.killed ? 'ADB timeout: ' : ''}${error.message}\n${stdout}\n${stderr}`
+              )
+            )
           else resolve(stdout)
         }
       )
@@ -64,10 +69,16 @@ export class AdbService {
   private lastStatus = ''
   private readonly run: RunAdb
   private readonly publish: (status: AdbStatus) => void
+  private readonly options: { selectedSerial?: () => string | null; paused?: () => boolean }
 
-  constructor(run: RunAdb, publish: (status: AdbStatus) => void) {
+  constructor(
+    run: RunAdb,
+    publish: (status: AdbStatus) => void,
+    options: { selectedSerial?: () => string | null; paused?: () => boolean } = {}
+  ) {
     this.run = run
     this.publish = publish
+    this.options = options
   }
 
   start(): void {
@@ -101,10 +112,12 @@ export class AdbService {
   }
 
   private async scan(): Promise<void> {
+    if (this.options.paused?.()) return
     try {
       await this.run(['start-server'])
       if (this.stopped) return
-      const serial = (await this.run(['-d', 'get-serialno'])).trim()
+      const serial =
+        this.options.selectedSerial?.() || (await this.run(['-d', 'get-serialno'])).trim()
       if (this.stopped) return
       if (!serial || serial === 'unknown') {
         this.status('waiting', 'Cắm cáp USB dữ liệu và bật USB debugging trên điện thoại.')
@@ -139,7 +152,10 @@ export class AdbService {
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
       if (/more than one|multiple devices/i.test(message))
-        this.status('multiple', 'Chỉ cắm một điện thoại USB để USB Deck tự kết nối.')
+        this.status(
+          'multiple',
+          'Chọn điện thoại trong “Cài app Android qua USB”, hoặc chỉ cắm một điện thoại.'
+        )
       else if (/unauthorized/i.test(message))
         this.status('unauthorized', 'Mở khóa điện thoại và chấp nhận cho phép USB debugging.')
       else if (/offline/i.test(message))

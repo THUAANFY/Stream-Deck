@@ -24,10 +24,12 @@ const metadata = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WinM
 const references = [
   'System.Web.Extensions.dll',
   'System.Management.dll',
+  'System.Drawing.dll',
   join(runtime, 'System.Runtime.dll'),
   join(runtime, 'System.Runtime.InteropServices.WindowsRuntime.dll'),
   join(metadata, 'Windows.Foundation.winmd'),
-  join(metadata, 'Windows.Media.winmd')
+  join(metadata, 'Windows.Media.winmd'),
+  join(metadata, 'Windows.Storage.winmd')
 ]
 for (const file of references.filter((file) => file.includes('\\')))
   if (!existsSync(file)) throw new Error('Thiếu thành phần Windows/.NET: ' + file)

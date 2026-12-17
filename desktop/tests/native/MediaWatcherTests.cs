@@ -76,6 +76,34 @@ class MediaWatcherTests
             int idleReads = a.MetadataCalls;
             Wait(() => a.MetadataCalls > idleReads, "metadata fallback covers a missing provider event", 2600);
             Check(a.MetadataCalls <= idleReads + 2, "idle playback polling must not flood metadata reads");
+            var oldImage = new TaskCompletionSource<string>();
+            int oldImageStarted = 0;
+            a.Data = new TaskCompletionSource<MediaMetadata>(); a.NotifyMetadata();
+            a.Data.SetResult(new MediaMetadata { Title = "Artwork A", Artist = "", ReadThumbnail = () => {
+                Interlocked.Increment(ref oldImageStarted); return oldImage.Task;
+            } });
+            Wait(() => watcher.Read().title == "Artwork A" && oldImageStarted == 1, "title does not wait for artwork", 500);
+            Check(watcher.Read().thumbnail == null, "no placeholder artwork");
+            var newestImage = new TaskCompletionSource<string>();
+            a.Data = new TaskCompletionSource<MediaMetadata>(); a.NotifyMetadata();
+            a.Data.SetResult(new MediaMetadata { Title = "Artwork B", Artist = "", ReadThumbnail = () => newestImage.Task });
+            Wait(() => watcher.Read().title == "Artwork B", "new title overtakes pending old artwork", 500);
+            newestImage.SetResult("new artwork");
+            Wait(() => watcher.Read().thumbnail == "new artwork", "new artwork delivered independently", 500);
+            oldImage.SetResult("obsolete artwork"); Thread.Sleep(100);
+            Check(watcher.Read().thumbnail == "new artwork", "late artwork cannot replace current content");
+            a.Data = new TaskCompletionSource<MediaMetadata>(); a.NotifyMetadata();
+            a.Data.SetResult(new MediaMetadata { Title = "No image", Artist = "" });
+            Wait(() => watcher.Read().title == "No image", "metadata without image delivered", 500);
+            Check(watcher.Read().thumbnail == null, "old artwork removed when next item has none");
+            a.Data = new TaskCompletionSource<MediaMetadata>(); a.NotifyMetadata();
+            a.Data.SetResult(new MediaMetadata { Title = "Broken image", Artist = "", ReadThumbnail = () => {
+                throw new Exception("image error");
+            } });
+            Wait(() => watcher.Read().title == "Broken image", "image failure cannot block title", 500);
+            Thread.Sleep(100);
+            Check(watcher.Read().status == "ready" && watcher.Read().error == null && watcher.Read().canPause,
+                "optional artwork errors preserve ready state and playback controls");
             var oldRead = new TaskCompletionSource<MediaMetadata>();
             int reads = a.MetadataCalls;
             a.Data = oldRead; a.NotifyMetadata();

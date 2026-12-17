@@ -63,11 +63,12 @@ class DashboardDeviceTest {
         }
     }
 
-    @Test fun landscapeHasThreePagesAndMediaBrightnessWithoutCalendar() {
+    @Test fun landscapeHasFourPagesAndMediaBrightnessWithoutCalendar() {
         compose.waitUntil(5000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
         compose.onNodeWithContentDescription("Trang 1").assertIsSelected()
-        compose.onNodeWithContentDescription("Trang 4").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Trang 4").assertExists()
+        compose.onNodeWithContentDescription("Trang 5").assertDoesNotExist()
         compose.onNodeWithTag("clock-time").assertIsDisplayed()
         compose.onNodeWithTag("phone-battery").assertIsDisplayed()
         compose.onNodeWithText("Mở Notepad").assertDoesNotExist()
@@ -93,6 +94,12 @@ class DashboardDeviceTest {
             swipe(Offset(width * 0.85f, height * 0.96f), Offset(width * 0.15f, height * 0.96f), 350)
         }
         compose.onNodeWithContentDescription("Trang 3").assertIsSelected() // Independent music page.
+        compose.onNodeWithTag("deck-pager").performTouchInput {
+            swipe(Offset(width * 0.85f, height * 0.96f), Offset(width * 0.15f, height * 0.96f), 350)
+        }
+        compose.onNodeWithContentDescription("Trang 4").assertIsSelected()
+        compose.onNodeWithTag("metric-card:CPU").assertIsDisplayed()
+        clickDescription("Trang 3")
         compose.onNodeWithTag("deck-pager").performTouchInput {
             swipe(Offset(width * 0.15f, height * 0.96f), Offset(width * 0.85f, height * 0.96f), 350)
         }

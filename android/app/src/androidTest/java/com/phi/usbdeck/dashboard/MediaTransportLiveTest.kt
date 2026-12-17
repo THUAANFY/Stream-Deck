@@ -33,7 +33,7 @@ class MediaTransportLiveTest {
             client.state.media?.status == "ready" && client.state.media?.title?.isNotBlank() == true }
         val title = client.state.media!!.title
         val controls = compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot()
-        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
+        val shortcuts = compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot()
         assertTrue(controls.bottom < shortcuts.top)
         android.util.Log.i("UsbDeckLive", "MEDIA_METADATA_READY: $title")
         compose.waitUntil(180000) { client.state.media?.status == "ready" &&
@@ -41,20 +41,25 @@ class MediaTransportLiveTest {
         val updated = client.state.media!!
         compose.onNodeWithTag("media-title").assertIsDisplayed().assertTextEquals(updated.title)
         assertEquals(controls, compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot())
-        assertEquals(shortcuts, compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot())
+        assertEquals(shortcuts, compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot())
         assertNull(client.state.mediaError)
         android.util.Log.i("UsbDeckLive", "MEDIA_METADATA_UPDATED: ${updated.source}; ${updated.playback}; ${updated.title}")
     }
 
     @Test fun phonePlayPauseControlsTheDisplayedSessionAndUnsupportedSkipButtonsStayDisabled() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("liveUsb") == "true")
+        compose.mainClock.autoAdvance = false
+        fun awaitMedia(timeout: Long = 12000, condition: () -> Boolean) {
+            compose.waitUntil(timeout) { compose.mainClock.advanceTimeBy(32); condition() }
+            compose.mainClock.advanceTimeBy(32)
+        }
         lateinit var client: UsbDeckClient
         compose.runOnIdle {
             val field = MainActivity::class.java.getDeclaredField("usbClient").apply { isAccessible = true }
             client = field.get(compose.activity) as UsbDeckClient
         }
         compose.onNodeWithTag("connect-usb").performSemanticsAction(SemanticsActions.OnClick) { it() }
-        compose.waitUntil(12000) { client.state.connection == UsbConnectionState.CONNECTED && client.state.media?.status?.let { it != "loading" } == true }
+        awaitMedia() { client.state.connection == UsbConnectionState.CONNECTED && client.state.media?.status?.let { it != "loading" } == true }
         val initial = client.state.media!!
         if (initial.hasSession && initial.title.isNotBlank()) compose.onNodeWithTag("media-title").assertTextEquals(initial.title)
         android.util.Log.i("UsbDeckLive", "MEDIA_INITIAL: ${initial.source}; ${initial.playback}; ${initial.title}")
@@ -68,9 +73,10 @@ class MediaTransportLiveTest {
             val started = SystemClock.elapsedRealtime()
             // Use the real pointer path: a successful semantic callback alone cannot detect overlap.
             compose.onNodeWithTag("media-play-pause").assertIsDisplayed().performTouchInput { click() }
+            compose.mainClock.advanceTimeBy(32)
             compose.onNodeWithContentDescription(if (target == "paused") "Phát" else "Tạm dừng").assertIsDisplayed()
             android.util.Log.i("UsbDeckLive", "MEDIA_ICON_IMMEDIATE: $action=${SystemClock.elapsedRealtime() - started}ms")
-            compose.waitUntil(12000) { client.state.media?.playback == target && "play_pause" !in client.state.pendingMediaControls }
+            awaitMedia() { client.state.media?.playback == target && "play_pause" !in client.state.pendingMediaControls }
             val elapsed = SystemClock.elapsedRealtime() - started
             android.util.Log.i("UsbDeckLive", "MEDIA_LATENCY: $action=${elapsed}ms")
             assertEquals(initial.source, client.state.media?.source)
@@ -78,19 +84,30 @@ class MediaTransportLiveTest {
             assertNull(client.state.mediaError)
             assertNull(client.state.mediaMessage)
             compose.onNodeWithContentDescription(if (target == "paused") "Phát" else "Tạm dừng").assertIsEnabled()
+            val settled = SystemClock.elapsedRealtime() + 8500
+            while (SystemClock.elapsedRealtime() < settled) {
+                Thread.sleep(40)
+                compose.mainClock.advanceTimeBy(32)
+                compose.runOnIdle {
+                    assertNull(client.state.mediaMessage)
+                    assertTrue(client.state.pendingMediaControls.isEmpty())
+                    assertEquals(target, client.state.media?.playback)
+                }
+            }
         } finally {
             val current = client.state.media
             if (current?.source == initial.source && current.playback != initial.playback && current.supports(restore)) {
                 val started = SystemClock.elapsedRealtime()
                 compose.runOnIdle { client.runMediaAction(current.sessionId!!, restore) }
-                compose.waitUntil(12000) { client.state.media?.playback == initial.playback && "play_pause" !in client.state.pendingMediaControls }
+                awaitMedia() { client.state.media?.playback == initial.playback && "play_pause" !in client.state.pendingMediaControls }
                 val elapsed = SystemClock.elapsedRealtime() - started
                 android.util.Log.i("UsbDeckLive", "MEDIA_LATENCY: $restore=${elapsed}ms")
             }
         }
         compose.runOnIdle { client.disconnectForBackground() }
+        compose.mainClock.advanceTimeBy(32)
         compose.onNodeWithTag("connect-usb").performSemanticsAction(SemanticsActions.OnClick) { it() }
-        compose.waitUntil(12000) { client.state.connection == UsbConnectionState.CONNECTED && client.state.media?.status?.let { it != "loading" } == true }
+        awaitMedia() { client.state.connection == UsbConnectionState.CONNECTED && client.state.media?.status?.let { it != "loading" } == true }
         val fresh = client.state.media!!
         assertNull(client.state.mediaError)
         if (fresh.hasSession && fresh.title.isNotBlank()) compose.onNodeWithTag("media-title").assertTextEquals(fresh.title)

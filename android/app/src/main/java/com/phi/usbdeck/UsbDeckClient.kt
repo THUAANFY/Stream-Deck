@@ -14,6 +14,8 @@ import com.phi.usbdeck.controls.validateMusicLibrary
 import com.phi.usbdeck.dashboard.SpectrumSignal
 import com.phi.usbdeck.dashboard.SPECTRUM_BAND_COUNT
 import com.phi.usbdeck.dashboard.SpectrumTiming
+import com.phi.usbdeck.performance.ComputerPerformance
+import com.phi.usbdeck.performance.parsePerformance
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -36,13 +38,15 @@ enum class UsbConnectionState(val label: String) {
 }
 
 data class ComputerVolume(val level: Int, val muted: Boolean, val revision: Long)
+data class ComputerMicrophone(val available: Boolean, val muted: Boolean?, val reason: String?)
 data class ComputerBrightness(val supported: Boolean, val level: Int?, val monitor: String,
     val reason: String?, val revision: Long)
 data class ComputerMedia(val hasSession: Boolean, val title: String, val artist: String,
     val source: String, val playback: String, val revision: Long,
     val sessionId: String? = null, val canPlay: Boolean = false, val canPause: Boolean = false,
     val canPrevious: Boolean = false, val canNext: Boolean = false,
-    val status: String = if (hasSession) { if (title.isBlank()) "missing_metadata" else "ready" } else "empty") {
+    val status: String = if (hasSession) { if (title.isBlank()) "missing_metadata" else "ready" } else "empty",
+    val thumbnail: String? = null) {
     fun supports(action: String): Boolean = hasSession && !sessionId.isNullOrBlank() && when (action) {
         "play" -> canPlay
         "pause" -> canPause
@@ -80,6 +84,13 @@ data class UsbUiState(
     val mediaPlaybackIntent: MediaPlaybackIntent? = null,
     val pendingShortcutIds: Set<String> = emptySet(),
     val shortcutMessage: String? = null,
+    val microphone: ComputerMicrophone? = null,
+    val pendingDeviceActions: Set<String> = emptySet(),
+    val deviceMessage: String? = null,
+    val performance: ComputerPerformance? = null,
+    val cpuHistory: List<Float> = emptyList(),
+    val performanceStale: Boolean = true,
+    val performanceError: String? = null,
     val buttons: List<QuickButton> = emptyList(),
     val pendingButtonIds: Set<String> = emptySet(),
     val actionMessage: String? = null,
@@ -107,6 +118,11 @@ data class UsbUiState(
             it.sessionId == media?.sessionId }?.playback ?: media?.playback
     fun canControlMedia(action: String): Boolean = connection == UsbConnectionState.CONNECTED &&
         (mediaError == null || media?.status == "error") && media?.supports(action) == true && mediaControlKey(action) !in pendingMediaControls
+    fun canControlDevice(action: String): Boolean = connection == UsbConnectionState.CONNECTED &&
+        action !in pendingDeviceActions && when (action) {
+            "toggle_microphone" -> microphone?.available == true && microphone.muted != null
+            else -> false
+        }
 }
 
 /** UI state and timers run on the main thread; stale socket callbacks are ignored. */
@@ -157,7 +173,16 @@ class UsbDeckClient {
     private val mediaRequests = mutableMapOf<String, MediaRequest>()
     private data class ShortcutRequest(val actionId: String, val timer: Runnable)
     private val shortcutRequests = mutableMapOf<String, ShortcutRequest>()
+    private val deviceRequests = mutableMapOf<String, ShortcutRequest>()
+    private var lastDeviceRevision = -1L
     private var spectrumVisible = false
+    private var performanceVisible = false
+    private var performanceSubscribed: Boolean? = null
+    private var performanceRequestId: String? = null
+    private var performanceTimeout: Runnable? = null
+    private var performanceStream: String? = null
+    private var performanceSequence = -1L
+    private var lastCpuSample: String? = null
     private var spectrumSubscribed: Boolean? = null
     private var spectrumRequestId: String? = null
     private var spectrumTimeout: Runnable? = null
@@ -166,6 +191,51 @@ class UsbDeckClient {
     private data class PendingSpectrum(val token: Long, val socket: WebSocket, val bands: List<Float>, val at: Long, val timing: SpectrumTiming?)
     private val latestSpectrum = AtomicReference<PendingSpectrum?>(null)
     private val spectrumQueued = AtomicBoolean(false)
+
+    fun setPerformanceVisible(visible: Boolean) {
+        if (disposed || visible == performanceVisible) return
+        performanceVisible = visible
+        state = state.copy(performanceStale = true)
+        syncPerformanceWatch()
+    }
+
+    private fun syncPerformanceWatch() {
+        if (disposed || state.connection != UsbConnectionState.CONNECTED || performanceSubscribed == performanceVisible) return
+        performanceTimeout?.let(handler::removeCallbacks)
+        val id = UUID.randomUUID().toString()
+        performanceRequestId = id; performanceSubscribed = performanceVisible
+        state = state.copy(performanceError = null, performanceStale = true)
+        val payload = JSONObject().put("type", "watch_performance").put("requestId", id).put("enabled", performanceVisible)
+        if (socket?.send(payload.toString()) != true) { endConnection("Không gửi được đăng ký hiệu năng. Hãy kết nối USB lại."); return }
+        performanceTimeout = Runnable { finishPerformanceWatch(id, false, "Không nhận được phản hồi hiệu năng Windows.") }
+            .also { handler.postDelayed(it, 5000) }
+    }
+
+    private fun finishPerformanceWatch(id: String, ok: Boolean, error: String? = null) {
+        if (id != performanceRequestId) return
+        performanceTimeout?.let(handler::removeCallbacks)
+        performanceTimeout = null; performanceRequestId = null
+        if (!ok) {
+            performanceSubscribed = null
+            state = state.copy(performanceError = error ?: "Hiệu năng không khả dụng", performanceStale = true)
+        }
+    }
+
+    private fun receivePerformance(message: JSONObject) {
+        if (state.connection != UsbConnectionState.CONNECTED || !performanceVisible || performanceSubscribed != true) return
+        try {
+            val data = parsePerformance(message)
+            if (data.streamId == performanceStream && data.sequence <= performanceSequence) return
+            performanceStream = data.streamId; performanceSequence = data.sequence
+            val key = "${data.streamId}:${data.cpu.info.sampleId}"
+            val addSample = data.cpu.info.status == "ready" && data.cpu.usage != null && key != lastCpuSample
+            if (addSample) lastCpuSample = key
+            state = state.copy(performance = data, performanceStale = false, performanceError = null,
+                cpuHistory = if (addSample) (state.cpuHistory + data.cpu.usage!!).takeLast(30) else state.cpuHistory)
+        } catch (_: Exception) {
+            state = state.copy(performanceError = "Dữ liệu hiệu năng Windows không hợp lệ", performanceStale = true)
+        }
+    }
 
     fun setSpectrumVisible(visible: Boolean) {
         if (disposed || visible == spectrumVisible) return
@@ -238,7 +308,8 @@ class UsbDeckClient {
         socket?.cancel()
         socket = null
         val token = ++generation
-        state = UsbUiState(connection = UsbConnectionState.CONNECTING, buttons = state.buttons, music = state.music)
+        state = UsbUiState(connection = UsbConnectionState.CONNECTING, buttons = state.buttons, music = state.music,
+            performance = state.performance, cpuHistory = state.cpuHistory)
         helloTimeout = Runnable {
             if (token == generation) {
                 endConnection("Không nhận được hello. Kiểm tra desktop và ADB reverse rồi kết nối lại.")
@@ -580,6 +651,50 @@ class UsbDeckClient {
         lastBrightnessSendAt = 0L
     }
 
+    fun runDeviceAction(actionId: String) {
+        if (disposed || !state.canControlDevice(actionId)) return
+        val id = UUID.randomUUID().toString()
+        val timer = Runnable { finishDevice(id, false, "Quá thời gian chờ thiết bị. Hãy thử lại.") }
+        deviceRequests[id] = ShortcutRequest(actionId, timer)
+        state = state.copy(pendingDeviceActions = state.pendingDeviceActions + actionId, deviceMessage = null)
+        val payload = JSONObject().put("type", "device_control").put("requestId", id).put("actionId", actionId)
+        if (socket?.send(payload.toString()) != true) {
+            endConnection("Không gửi được lệnh thiết bị. Hãy kết nối USB lại.")
+            return
+        }
+        handler.postDelayed(timer, 8000L)
+    }
+
+    private fun finishDevice(id: String, ok: Boolean, error: String?) {
+        val request = deviceRequests.remove(id) ?: return
+        handler.removeCallbacks(request.timer)
+        state = state.copy(pendingDeviceActions = state.pendingDeviceActions - request.actionId,
+            deviceMessage = if (ok) null else error ?: "Không điều khiển được thiết bị Windows.")
+    }
+
+    private fun receiveDevices(message: JSONObject) {
+        try {
+            val revision = message.getLong("revision")
+            require(revision >= 0)
+            fun device(key: String, valueKey: String): Triple<Boolean, Boolean?, String?> {
+                val raw = message.getJSONObject(key)
+                val available = raw.get("available")
+                val value = raw.opt(valueKey)
+                val reason = raw.opt("reason")
+                require(available is Boolean && (value == JSONObject.NULL || value is Boolean) &&
+                    (reason == JSONObject.NULL || reason is String))
+                return Triple(available, value as? Boolean, (reason as? String)?.take(160))
+            }
+            val mic = device("microphone", "muted")
+            require(!mic.first || mic.second != null)
+            if (revision < lastDeviceRevision) return
+            lastDeviceRevision = revision
+            state = state.copy(microphone = ComputerMicrophone(mic.first, mic.second, mic.third))
+        } catch (_: Exception) {
+            state = state.copy(microphone = null, deviceMessage = "Trạng thái thiết bị Windows không hợp lệ.")
+        }
+    }
+
     fun runWindowsShortcut(actionId: String) {
         if (disposed || state.connection != UsbConnectionState.CONNECTED ||
             WindowsShortcut.entries.none { it.actionId == actionId } || actionId in state.pendingShortcutIds) return
@@ -616,7 +731,12 @@ class UsbDeckClient {
             return
         }
         val id = UUID.randomUUID().toString()
-        val timer = Runnable { finishMediaRequest(id, false, "Quá thời gian chờ media. Hãy thử lại.") }
+        val timer = Runnable {
+            val accepted = mediaRequests[id]?.accepted == true
+            finishMediaRequest(id, false, if (accepted)
+                "Windows đã nhận lệnh; trạng thái phát chưa cập nhật. Hãy thử lại."
+                else "Quá thời gian chờ media. Hãy thử lại.")
+        }
         val expected = when (action) { "play" -> "playing"; "pause" -> "paused"; else -> null }
         mediaRequests[id] = MediaRequest(control, expectedSessionId, timer, expected,
             maxOf(lastMediaRevision, state.media?.revision ?: -1))
@@ -637,6 +757,7 @@ class UsbDeckClient {
         if (ok && request.expectedPlayback != null && !request.confirmed) {
             // A successful result acknowledges dispatch, not the publisher's playback transition.
             request.accepted = true
+            android.util.Log.d("UsbDeckMedia", "accepted id=$id expected=${request.expectedPlayback} at=${SystemClock.elapsedRealtime()}")
             return
         }
         mediaRequests.remove(id)
@@ -667,6 +788,8 @@ class UsbDeckClient {
             return
         }
         when (message.opt("type")) {
+            "performance_state" -> receivePerformance(message)
+            "device_state" -> if (state.connection == UsbConnectionState.CONNECTED) receiveDevices(message)
             "spectrum_state" -> if (state.connection == UsbConnectionState.CONNECTED && spectrumVisible && spectrumSubscribed == true) {
                 try { spectrum.update(parseSpectrum(message)) } catch (_: Exception) { spectrum.rest() }
             }
@@ -708,6 +831,9 @@ class UsbDeckClient {
                 val error = message.opt("error")
                 val revision = message.opt("revision")
                 val rawSessionId = message.opt("sessionId")
+                val thumbnail = (message.opt("thumbnail") as? String)?.takeIf {
+                    com.phi.usbdeck.dashboard.isMediaArtworkData(it)
+                }
                 val sessionId = if (rawSessionId == null || rawSessionId == JSONObject.NULL) null else rawSessionId as? String
                 val capabilities = listOf("canPlay", "canPause", "canPrevious", "canNext").map { message.opt(it) }
                 if ((mediaStatus != null && mediaStatus !in listOf("loading", "empty", "ready", "missing_metadata", "error")) ||
@@ -728,7 +854,9 @@ class UsbDeckClient {
                 if (sessionChanged) clearMediaWork()
                 state = state.copy(media = ComputerMedia(hasSession, title, artist, source, playback as String, version,
                     sessionId, capabilities[0] == true, capabilities[1] == true, capabilities[2] == true, capabilities[3] == true,
-                    mediaStatus as? String ?: if (error is String) "error" else if (!hasSession) "empty" else if (title.isBlank()) "missing_metadata" else "ready"),
+                    mediaStatus as? String ?: if (error is String) "error" else if (!hasSession) "empty" else if (title.isBlank()) "missing_metadata" else "ready",
+                    thumbnail = if (!hasSession) null else if (message.has("thumbnail")) thumbnail
+                        else state.media?.takeIf { it.sessionId == sessionId }?.thumbnail),
                     pendingMediaControls = if (sessionChanged) emptySet() else state.pendingMediaControls,
                     mediaMessage = if (interrupted) "Phiên media đã đổi. Hãy thử lại." else state.mediaMessage,
                     mediaError = (error as? String)?.take(160))
@@ -775,8 +903,10 @@ class UsbDeckClient {
                 if (state.connection == UsbConnectionState.CONNECTING) {
                     helloTimeout?.let(handler::removeCallbacks)
                     helloTimeout = null
-                    state = UsbUiState(connection = UsbConnectionState.CONNECTED, buttons = state.buttons, music = state.music)
+                    state = UsbUiState(connection = UsbConnectionState.CONNECTED, buttons = state.buttons, music = state.music,
+                        performance = state.performance, cpuHistory = state.cpuHistory)
                     syncSpectrumWatch()
+                    syncPerformanceWatch()
                 }
             }
             "result" -> {
@@ -794,8 +924,16 @@ class UsbDeckClient {
                     finishSpectrumWatch(requestId, ok, (message.opt("serverTimeUtcMs") as? Number)?.toDouble(), receivedAt)
                     return
                 }
+                if (requestId == performanceRequestId) {
+                    finishPerformanceWatch(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
                 if (musicRequests.containsKey(requestId)) {
                     finishMusic(requestId, ok, if (ok) null else message.getString("error").take(160))
+                    return
+                }
+                if (deviceRequests.containsKey(requestId)) {
+                    finishDevice(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
                 }
                 if (shortcutRequests.containsKey(requestId)) {
@@ -830,6 +968,12 @@ class UsbDeckClient {
     }
 
     private fun clearTimers() {
+        performanceTimeout?.let(handler::removeCallbacks)
+        performanceTimeout = null; performanceRequestId = null; performanceSubscribed = null
+        performanceStream = null; performanceSequence = -1L
+        deviceRequests.values.forEach { handler.removeCallbacks(it.timer) }
+        deviceRequests.clear()
+        lastDeviceRevision = -1L
         spectrumTimeout?.let(handler::removeCallbacks)
         spectrumTimeout = null; spectrumRequestId = null; spectrumSubscribed = null
         spectrumClockOffset = null
@@ -854,12 +998,16 @@ class UsbDeckClient {
         ++generation
         val mediaInterrupted = mediaRequests.isNotEmpty()
         val shortcutInterrupted = shortcutRequests.isNotEmpty()
+        val deviceInterrupted = deviceRequests.isNotEmpty()
         clearTimers()
         socket?.cancel()
         socket = null
         state = UsbUiState(
             connection = UsbConnectionState.LOST, message = message, volume = state.volume,
             brightness = state.brightness, media = state.media,
+            microphone = state.microphone,
+            performance = state.performance, cpuHistory = state.cpuHistory,
+            deviceMessage = if (deviceInterrupted) "Mất USB khi chờ thiết bị. Hãy thử lại." else state.deviceMessage,
             mediaMessage = if (mediaInterrupted) "Mất USB khi chờ media. Hãy thử lại." else state.mediaMessage,
             shortcutMessage = if (shortcutInterrupted) "Mất USB khi chờ phím tắt. Hãy thử lại." else state.shortcutMessage,
             buttons = state.buttons,
@@ -873,6 +1021,7 @@ class UsbDeckClient {
 
     fun disconnectForBackground() {
         setSpectrumVisible(false)
+        setPerformanceVisible(false)
         if (!state.canConnect) endConnection("Ứng dụng đã chuyển nền. Bấm Kết nối USB khi quay lại.")
     }
 

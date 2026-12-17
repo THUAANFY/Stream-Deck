@@ -50,9 +50,11 @@ class MainActivity : ComponentActivity() {
                         onBrightnessChangeFinished = usbClient::finishBrightnessChange,
                         onMediaAction = usbClient::runMediaAction,
                         onWindowsShortcut = usbClient::runWindowsShortcut,
+                        onDeviceAction = usbClient::runDeviceAction,
                         onOpenMusic = usbClient::openMusic,
                         spectrum = usbClient.spectrum,
                         onSpectrumVisibility = usbClient::setSpectrumVisible,
+                        onPerformanceVisibility = usbClient::setPerformanceVisible,
                         modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                     )
                 }

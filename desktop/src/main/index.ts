@@ -7,6 +7,7 @@ import type { UsbStatus } from '../shared/usb'
 import { VolumeService, volumeHelperPath } from './volume-service'
 import { SystemService } from './system-service'
 import { SpectrumService } from './spectrum-service'
+import { PerformanceService } from './performance-service'
 import { pathToFileURL } from 'node:url'
 import { ButtonStore } from './button-store'
 import { MusicStore } from './music-store'
@@ -16,12 +17,15 @@ import { IconStore } from './icon-store'
 import { createThumbnail } from './native-images'
 import { openApplicationShortcut } from './windows-actions'
 import { createOverviewShortcuts } from './overview-shortcuts'
-import { AdbService, adbExecutablePath, adbRunner, type AdbStatus } from './adb-service'
+import { AdbService, adbExecutablePath, type AdbStatus } from './adb-service'
+import { AndroidInstaller, androidApkPath } from './android-installer'
+import { registerAndroidInstallerIpc } from './android-installer-ipc'
 
 let usbStatus: UsbStatus = { state: 'waiting' }
 let serverStatus: UsbStatus = { state: 'waiting' }
 let adbStatus: AdbStatus | undefined
 let adbService: AdbService | undefined
+let androidInstaller: AndroidInstaller | undefined
 function publishUsbStatus(): void {
   usbStatus =
     serverStatus.state !== 'waiting' || !adbStatus
@@ -34,8 +38,10 @@ function publishUsbStatus(): void {
 let usbServer: ReturnType<typeof startUsbServer> | undefined
 let quitting = false
 let volumeService: VolumeService | undefined
+let microphoneService: VolumeService | undefined
 let systemService: SystemService | undefined
 let spectrumService: SpectrumService | undefined
+let performanceService: PerformanceService | undefined
 let buttonStore: ButtonStore | undefined
 let musicStore: MusicStore | undefined
 const primaryInstance = app.requestSingleInstanceLock()
@@ -108,8 +114,15 @@ if (primaryInstance)
     systemService = new SystemService(
       volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
     )
+    microphoneService = new VolumeService(
+      volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath),
+      true
+    )
     const icons = new IconStore(join(app.getPath('userData'), 'button-icons'), createThumbnail)
     spectrumService = new SpectrumService(
+      volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
+    )
+    performanceService = new PerformanceService(
       volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
     )
     buttonStore = new ButtonStore(join(app.getPath('userData'), 'buttons.json'), icons)
@@ -156,15 +169,36 @@ if (primaryInstance)
         undefined,
         { openUrl: (url) => shell.openExternal(url), openShortcut: openApplicationShortcut }
       ),
-      spectrumService
+      spectrumService,
+      microphoneService,
+      performanceService
     )
 
     if (process.platform === 'win32') {
+      androidInstaller = new AndroidInstaller({
+        adbPath: adbExecutablePath(app.isPackaged, app.getAppPath(), process.resourcesPath),
+        apkPath: androidApkPath(app.isPackaged, app.getAppPath(), process.resourcesPath),
+        settingsPath: join(app.getPath('userData'), 'android-install-settings.json'),
+        beforeInstall: async () => {
+          await adbService?.refresh()
+        }
+      })
+      await androidInstaller.load()
+      registerAndroidInstallerIpc(
+        androidInstaller,
+        is.dev && process.env.ELECTRON_RENDERER_URL
+          ? process.env.ELECTRON_RENDERER_URL
+          : pathToFileURL(join(__dirname, '../renderer/index.html')).href
+      )
       adbService = new AdbService(
-        adbRunner(adbExecutablePath(app.isPackaged, app.getAppPath(), process.resourcesPath)),
+        (args) => androidInstaller!.runAdb(args),
         (status) => {
           adbStatus = status
           publishUsbStatus()
+        },
+        {
+          selectedSerial: () => androidInstaller!.selectedSerial,
+          paused: () => androidInstaller!.busy
         }
       )
       adbService.start()
@@ -192,11 +226,13 @@ app.on('before-quit', (event) => {
   if (usbServer && !quitting) {
     event.preventDefault()
     quitting = true
-    void Promise.all([usbServer.close(), adbService?.close()])
+    void Promise.all([usbServer.close(), adbService?.close(), androidInstaller?.close()])
       .then(() => spectrumService?.close())
+      .then(() => performanceService?.close())
       .then(() => buttonStore?.flush())
       .then(() => musicStore?.flush())
       .then(() => volumeService?.close())
+      .then(() => microphoneService?.close())
       .then(() => systemService?.close())
       .finally(() => app.quit())
   }

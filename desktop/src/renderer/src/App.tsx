@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Cable, CircleAlert, Usb, LayoutGrid, Music2 } from 'lucide-react'
 import type { UsbStatus } from '../../shared/usb'
 import ButtonManager from './components/ButtonManager'
+import AndroidInstaller from './components/AndroidInstaller'
 
 function App(): React.JSX.Element {
   const [status, setStatus] = useState<UsbStatus>({ state: 'waiting' })
@@ -76,10 +77,13 @@ function App(): React.JSX.Element {
             </button>
           ))}
         </nav>
-        <p className={`connection-status ${status.state}`} role="status">
-          {status.state === 'error' ? <CircleAlert size={17} /> : <Usb size={17} />}
-          <span>{label}</span>
-        </p>
+        <div className="connection-tools">
+          <AndroidInstaller usbStatus={status} />
+          <p className={`connection-status ${status.state}`} role="status">
+            {status.state === 'error' ? <CircleAlert size={17} /> : <Usb size={17} />}
+            <span>{label}</span>
+          </p>
+        </div>
       </header>
       {status.message && (
         <p className="connection-message" role="status">

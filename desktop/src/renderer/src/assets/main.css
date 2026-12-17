@@ -195,6 +195,182 @@ p {
   color: #f1a8a2;
   border-color: #51322f;
 }
+.connection-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.android-install-trigger {
+  font-size: 11px;
+}
+.android-install-dialog {
+  width: min(620px, calc(100vw - 24px));
+  height: min(500px, calc(100dvh - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 8px 12px 30px #05080588;
+  overflow: visible;
+}
+.android-install-dialog[open] {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  gap: 12px;
+}
+.android-install-dialog::backdrop {
+  background: #030604bb;
+}
+.installer-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.installer-heading h2 {
+  font-family: 'Faculty Glyphic VN', sans-serif;
+  font-size: 18px;
+  margin: 0 0 4px;
+}
+.installer-heading p,
+.installer-instructions,
+.installer-feedback p {
+  font-size: 12px;
+}
+.installer-heading > button {
+  padding: 5px;
+  min-height: 30px;
+  flex-shrink: 0;
+}
+.installer-device {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.installer-device > label {
+  font-size: 12px;
+}
+.installer-feedback {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.installer-checkpoints {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 2px;
+}
+.installer-checkpoints li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.installer-checkpoints li svg {
+  opacity: 0.25;
+  flex-shrink: 0;
+}
+.installer-checkpoints li.done {
+  color: var(--green);
+}
+.installer-checkpoints li.done svg {
+  opacity: 1;
+}
+.installer-feedback .installer-error {
+  color: #f1a8a2;
+  overflow-wrap: anywhere;
+}
+.installer-feedback progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--green);
+  flex-shrink: 0;
+}
+.installer-actions {
+  display: grid;
+  gap: 8px;
+}
+.installer-main-actions,
+.installer-tools {
+  display: flex;
+  gap: 8px;
+}
+.installer-main-actions > button {
+  flex: 1;
+  min-width: 0;
+}
+.installer-tools {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.installer-tools button {
+  min-width: 0;
+  font-size: 11px;
+  padding-inline: 5px;
+}
+.installer-spinner {
+  animation: installer-spin 1s linear infinite;
+}
+@keyframes installer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 1000px) {
+  .android-install-trigger > span {
+    max-width: 98px;
+    line-height: 1.25;
+  }
+  .connection-tools {
+    gap: 5px;
+  }
+}
+@media (max-width: 650px) {
+  .android-install-trigger > span {
+    display: none;
+  }
+  .android-install-trigger {
+    width: 32px;
+    padding-inline: 5px;
+  }
+}
+@media (max-height: 560px) {
+  .android-install-dialog {
+    padding: 12px;
+  }
+  .android-install-dialog[open] {
+    gap: 8px;
+  }
+  .installer-heading h2 {
+    font-size: 16px;
+  }
+  .installer-heading p,
+  .installer-instructions,
+  .installer-feedback p {
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .installer-feedback {
+    gap: 5px;
+  }
+  .installer-actions {
+    gap: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .installer-spinner {
+    animation: none;
+  }
+}
 .connection-message {
   flex-shrink: 0;
   font-size: 11px;

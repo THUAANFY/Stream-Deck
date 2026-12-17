@@ -35,8 +35,11 @@ test(
           `/reference:${join(framework, 'System.Runtime.InteropServices.WindowsRuntime.dll')}`,
           `/reference:${join(metadata, 'Windows.Foundation.winmd')}`,
           `/reference:${join(metadata, 'Windows.Media.winmd')}`,
+          `/reference:${join(metadata, 'Windows.Storage.winmd')}`,
+          '/reference:System.Drawing.dll',
           resolve('native/volume-helper/MediaWatcher.cs'),
           resolve('native/volume-helper/WindowsMediaPlatform.cs'),
+          resolve('native/volume-helper/MediaArtwork.cs'),
           resolve('tests/native/MediaPlatformLifetimeTests.cs')
         ],
         { encoding: 'utf8', windowsHide: true }
@@ -49,6 +52,7 @@ test(
       }
       assert.equal(run.status, 0, run.stdout + run.stderr)
       assert.match(run.stdout, /MANAGER_REQUESTS=1/)
+      assert.match(run.stdout, /CONTROL_RECOVERY_REQUESTS=2/)
       assert.match(run.stdout, /MEDIA_LIFETIME_PASS/)
     } finally {
       await rm(directory, { recursive: true, force: true })

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Windows.Foundation;
 using Windows.Media.Control;
+using Windows.Storage.Streams;
 
 namespace UsbDeck.VolumeHelper
 {
@@ -22,6 +23,8 @@ namespace UsbDeck.VolumeHelper
         private int managerRequests;
         internal int ManagerRequests { get { return Volatile.Read(ref managerRequests); } }
         private bool disposed;
+        private bool renewAfterControl;
+        private long controlRefreshVersion;
         public event Action Changed;
 
         public async Task Initialize()
@@ -38,17 +41,25 @@ namespace UsbDeck.VolumeHelper
                 code == 0x800401FDu || code == 0x80010007u || code == 0x80010012u;
         }
 
-        // Keep one manager for this connection. Refreshing session snapshots must not call the
-        // WinRT factory repeatedly: that creates a new broker client on every polling tick.
-        // Events take the immediate path; polling only reconciles sessions on the same manager.
+        // Reuse the manager while polling. Some broker connections keep an old playback snapshot
+        // even after a successful command; renew that connection once after dispatch, not per tick.
         private Task<bool> Reconcile(bool force)
         {
             lock (gate)
             {
                 if (disposed) return Task.FromResult(false);
                 if (refresh != null && !refresh.IsCompleted) return refresh;
-                if (!force && (DateTime.UtcNow - lastNativeEvent < TimeSpan.FromSeconds(1) ||
+                if (!force && !renewAfterControl && (DateTime.UtcNow - lastNativeEvent < TimeSpan.FromSeconds(1) ||
                     DateTime.UtcNow - refreshStarted < TimeSpan.FromMilliseconds(200))) return Task.FromResult(failure == null);
+                if (renewAfterControl)
+                {
+                    renewAfterControl = false;
+                    if (manager != null) {
+                        try { manager.CurrentSessionChanged -= CurrentChanged; manager.SessionsChanged -= SessionsChanged; } catch { }
+                        manager = null;
+                    }
+                    Console.Error.WriteLine("[media manager] renew after accepted control");
+                }
                 refreshStarted = DateTime.UtcNow;
                 var completion = new TaskCompletionSource<bool>();
                 refresh = completion.Task;
@@ -156,7 +167,40 @@ namespace UsbDeck.VolumeHelper
             if (await Task.WhenAny(pending, Task.Delay(timeout)).ConfigureAwait(false) != pending) throw new TimeoutException("Windows media snapshot timeout");
             if (!await pending.ConfigureAwait(false)) { lock (gate) { Check(); } throw new InvalidOperationException("Không đọc được media Windows."); }
         }
-        private void RequestRefresh() { Reconcile(true); } // Capture observes errors and owns the pending operation.
+        internal void RefreshAfterControl(string expectedPlayback = null, object identity = null)
+        {
+            long version;
+            lock (gate) { if (disposed) return; version = ++controlRefreshVersion; }
+            // Chrome can acknowledge before its broker snapshot commits. Re-read, never replay the
+            // command, with a bounded confirmation window. A later control cancels older retries.
+            Task.Run(async () => {
+                foreach (int delay in new[] { 150, 350, 650 }) {
+                    await Task.Delay(delay).ConfigureAwait(false);
+                    lock (gate) {
+                        if (disposed || version != controlRefreshVersion) return;
+                        if (identity != null && !sessions.Any(item => item.Active && Object.ReferenceEquals(item.Identity, identity))) return;
+                        renewAfterControl = true;
+                    }
+                    var pending = Reconcile(true);
+                    if (await Task.WhenAny(pending, Task.Delay(2000)).ConfigureAwait(false) != pending) return;
+                    bool queued;
+                    lock (gate) { if (disposed || version != controlRefreshVersion) return; queued = renewAfterControl; }
+                    if (queued) {
+                        pending = Reconcile(true);
+                        if (await Task.WhenAny(pending, Task.Delay(2000)).ConfigureAwait(false) != pending) return;
+                    }
+                    if (expectedPlayback == null) return;
+                    Session target;
+                    lock (gate) {
+                        if (disposed || version != controlRefreshVersion) return;
+                        target = sessions.FirstOrDefault(item => item.Active && Object.ReferenceEquals(item.Identity, identity));
+                    }
+                    if (target == null || target.Playback().Status == expectedPlayback) return;
+                }
+            }).ContinueWith(done => {
+                if (done.IsFaulted) Console.Error.WriteLine("[media confirmation] " + done.Exception.GetBaseException().GetType().Name);
+            });
+        }
 
         private static Task<T> Complete<T>(IAsyncOperation<T> operation, int timeoutMs = 0)
         {
@@ -226,10 +270,26 @@ namespace UsbDeck.VolumeHelper
                         if (!Active) throw new InvalidOperationException("Phiên media đã đổi.");
                         if (observed != version) continue; // Late metadata from an older content event is not published.
                         return new MediaMetadata { Title = metadata.Title,
-                            Artist = String.IsNullOrWhiteSpace(metadata.Artist) ? metadata.AlbumArtist : metadata.Artist };
+                            Artist = String.IsNullOrWhiteSpace(metadata.Artist) ? metadata.AlbumArtist : metadata.Artist,
+                            ReadThumbnail = () => ReadThumbnail(metadata.Thumbnail) };
                     }
                 }
                 throw new InvalidOperationException("Media đang thay đổi. Hãy thử lại.");
+            }
+            private static async Task<string> ReadThumbnail(IRandomAccessStreamReference reference)
+            {
+                if (reference == null) return null;
+                using (var stream = await Complete(reference.OpenReadAsync(), 2500).ConfigureAwait(false))
+                {
+                    if (stream.Size == 0 || stream.Size > MediaArtwork.MaxBytes) return null;
+                    using (var reader = new DataReader(stream.GetInputStreamAt(0)))
+                    {
+                        uint length = (uint)stream.Size;
+                        if (await Complete<uint>(reader.LoadAsync(length), 2500).ConfigureAwait(false) != length) return null;
+                        var bytes = new byte[length]; reader.ReadBytes(bytes);
+                        return MediaArtwork.Encode(bytes);
+                    }
+                }
             }
             public async Task<bool> Control(string action)
             {
@@ -247,7 +307,7 @@ namespace UsbDeck.VolumeHelper
                 bool accepted = await Complete(action == "play" ? target.TryPlayAsync() : action == "pause" ? target.TryPauseAsync()
                     : action == "previous" ? target.TrySkipPreviousAsync() : target.TrySkipNextAsync(), 2000).ConfigureAwait(false);
                 // Dispatch acknowledgement must not wait for metadata or the publisher transition.
-                if (accepted) owner.RequestRefresh();
+                if (accepted) owner.RefreshAfterControl(action == "play" ? "playing" : action == "pause" ? "paused" : null, Identity);
                 return accepted;
             }
             private void Properties(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)

@@ -24,6 +24,13 @@ namespace UsbDeck.VolumeHelper
             if (args.Length == 1 && args[0] == "--system-media") { SystemFeatures.Run("media"); return; }
             if (args.Length == 1 && args[0] == "--system-brightness") { SystemFeatures.Run("brightness"); return; }
             if (args.Length == 1 && args[0] == "--spectrum") { SpectrumLoopback.Run(); return; }
+            if (args.Length == 1 && args[0] == "--performance") { PerformanceMetrics.Run(); return; }
+            if (args.Length > 0 && !(args.Length == 1 && args[0] == "--microphone")) {
+                Console.Error.WriteLine("Chế độ helper không được hỗ trợ.");
+                Environment.ExitCode = 1;
+                return;
+            }
+            bool microphone = args.Length == 1 && args[0] == "--microphone";
             var input = new BlockingCollection<string>(128);
             var reader = new Thread(() => {
                 try { string line; while ((line = Console.ReadLine()) != null) input.Add(line); }
@@ -72,21 +79,24 @@ namespace UsbDeck.VolumeHelper
                             {
                             if (type == "set_volume")
                             {
+                                if (microphone) throw new ArgumentException("Mic chỉ hỗ trợ bật/tắt tiếng.");
                                 if (!command.ContainsKey("level") || !(command["level"] is int) || (int)command["level"] < 0 || (int)command["level"] > 100)
                                     throw new ArgumentException("Âm lượng phải là số nguyên từ 0 đến 100.");
-                                using (var endpoint = new Endpoint()) endpoint.SetVolume((int)command["level"]);
+                                using (var endpoint = new Endpoint(microphone ? 1 : 0)) endpoint.SetVolume((int)command["level"]);
                             }
                             else if (type == "set_mute")
                             {
                                 if (!command.ContainsKey("muted") || !(command["muted"] is bool))
                                     throw new ArgumentException("muted phải là boolean.");
-                                using (var endpoint = new Endpoint()) endpoint.SetMute((bool)command["muted"]);
+                                if (microphone) CaptureEndpoints.SetMuted((bool)command["muted"]);
+                                else using (var endpoint = new Endpoint()) endpoint.SetMute((bool)command["muted"]);
                             }
                             else if (type != "get_volume") throw new ArgumentException("Lệnh helper không được hỗ trợ.");
 
                             // Reacquire the current default endpoint and read back actual Core Audio values.
                             VolumeState state;
-                            using (var endpoint = new Endpoint()) state = endpoint.Read();
+                            if (microphone) state = CaptureEndpoints.Read();
+                            else using (var endpoint = new Endpoint()) state = endpoint.Read();
                             lastSnapshot = state.Snapshot;
                             Write(new { id = id, ok = true, state = state });
                             }
@@ -94,7 +104,7 @@ namespace UsbDeck.VolumeHelper
                     }
                     catch (Exception error)
                     {
-                        Write(new { id = id, ok = false, error = Describe(error) });
+                        Write(new { id = id, ok = false, error = Describe(error, microphone) });
                     }
                 }
                 if (watching && DateTime.UtcNow >= nextPoll)
@@ -103,15 +113,16 @@ namespace UsbDeck.VolumeHelper
                     try
                     {
                         VolumeState state;
-                        // Looking up eRender/eMultimedia every poll also detects default-device changes.
-                        using (var endpoint = new Endpoint()) state = endpoint.Read();
+                        // All active capture endpoints include virtual mics and app-selected inputs.
+                        if (microphone) state = CaptureEndpoints.Read();
+                        else using (var endpoint = new Endpoint()) state = endpoint.Read();
                         if (state.Snapshot != lastSnapshot)
                             Write(new { type = "state", level = state.level, muted = state.muted });
                         lastSnapshot = state.Snapshot;
                     }
                     catch (Exception error)
                     {
-                        string message = Describe(error);
+                        string message = Describe(error, microphone);
                         if (lastSnapshot != "error:" + message) Write(new { type = "error", error = message });
                         lastSnapshot = "error:" + message;
                     }
@@ -119,13 +130,13 @@ namespace UsbDeck.VolumeHelper
             }
         }
 
-        private static string Describe(Exception error)
+        private static string Describe(Exception error, bool microphone)
         {
             var com = error as COMException;
             if (com != null)
             {
                 if (com.ErrorCode == unchecked((int)0x80070490) || com.ErrorCode == unchecked((int)0x88890004))
-                    return "Không có thiết bị phát mặc định khả dụng trên Windows.";
+                    return microphone ? "Không có mic mặc định khả dụng trên Windows." : "Không có thiết bị phát mặc định khả dụng trên Windows.";
                 return "Không truy cập được Core Audio (0x" + com.ErrorCode.ToString("X8") + ").";
             }
             return error is ArgumentException || error is InvalidOperationException ? error.Message : "Helper Windows gặp lỗi. Hãy mở lại USB Deck.";
@@ -147,18 +158,29 @@ namespace UsbDeck.VolumeHelper
         private IMMDevice device;
         private IAudioEndpointVolume volume;
 
-        public Endpoint()
+        public Endpoint(int flow = 0)
         {
             try
             {
                 enumerator = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
-                Marshal.ThrowExceptionForHR(((IMMDeviceEnumerator)enumerator).GetDefaultAudioEndpoint(0, 1, out device));
+                Marshal.ThrowExceptionForHR(((IMMDeviceEnumerator)enumerator).GetDefaultAudioEndpoint(flow, 1, out device));
                 Guid iid = typeof(IAudioEndpointVolume).GUID;
                 object activated;
                 Marshal.ThrowExceptionForHR(device.Activate(ref iid, 23, IntPtr.Zero, out activated));
                 volume = (IAudioEndpointVolume)activated;
             }
             catch { Dispose(); throw; }
+        }
+
+        internal Endpoint(IMMDevice ownedDevice)
+        {
+            device = ownedDevice;
+            try {
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                object activated;
+                Marshal.ThrowExceptionForHR(device.Activate(ref iid, 23, IntPtr.Zero, out activated));
+                volume = (IAudioEndpointVolume)activated;
+            } catch { Dispose(); throw; }
         }
 
         public VolumeState Read()
@@ -194,11 +216,18 @@ namespace UsbDeck.VolumeHelper
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface IMMDeviceEnumerator
     {
-        [PreserveSig] int EnumAudioEndpoints(int flow, uint mask, out IntPtr devices);
+        [PreserveSig] int EnumAudioEndpoints(int flow, uint mask, out IMMDeviceCollection devices);
         [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice device);
         [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
         [PreserveSig] int RegisterEndpointNotificationCallback(IntPtr callback);
         [PreserveSig] int UnregisterEndpointNotificationCallback(IntPtr callback);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMMDeviceCollection
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int Item(uint index, out IMMDevice device);
     }
 
     [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

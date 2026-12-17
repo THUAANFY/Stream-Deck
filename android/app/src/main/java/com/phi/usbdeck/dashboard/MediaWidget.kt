@@ -2,16 +2,25 @@ package com.phi.usbdeck.dashboard
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.MarqueeSpacing
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
@@ -32,11 +41,15 @@ import com.phi.usbdeck.mediaControlKey
 import com.phi.usbdeck.ui.icons.Lucide
 import com.phi.usbdeck.ui.theme.DeckStyle
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
     onAction: (sessionId: String, action: String) -> Unit = { _, _ -> }, contentPadding: Dp? = null,
-    onShortcut: (String) -> Unit = {}) {
+    onShortcut: (String) -> Unit = {}, onDeviceAction: (String) -> Unit = {}) {
     val media = state.media
+    // Existing bounded artwork cache decodes off the main thread and drops cancelled loads.
+    val thumbnail = rememberMediaArtwork(if (state.connection == UsbConnectionState.CONNECTED && media?.hasSession == true)
+        media.thumbnail else null)
     val playing = state.displayedMediaPlayback == "playing"
     val middleAction = if (playing) "pause" else "play"
     val title = when {
@@ -91,8 +104,7 @@ internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
         val titleStyle = MaterialTheme.typography.bodyMedium
         val subtitleStyle = MaterialTheme.typography.bodySmall
         val measurer = rememberTextMeasurer()
-        // Reserve two title lines and one source line independently of current metadata.
-        // Only tighten typography after the flexible decoration space has reached its minimum.
+        // Retain the heading's height budget so thumbnail and title changes never move the controls.
         val (textScale, infoHeight) = remember(infoLimit, contentWidth, density, titleStyle, subtitleStyle,
             titleFont, titleLineHeight, subtitleFont, titleInset, textGap) {
             val width = with(density) { contentWidth.roundToPx() }
@@ -120,16 +132,37 @@ internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
         val sideSize = minOf(50.dp, middleSize * 0.78f)
         Column(Modifier.fillMaxSize().padding(start = pad, end = pad, top = pad + topInset, bottom = bottomPadding)) {
             Box(Modifier.fillMaxWidth().height(infoHeight).testTag("media-info")) {
-                Column(Modifier.fillMaxWidth().padding(top = titleInset)) {
-                    Text(title, Modifier.fillMaxWidth().testTag("media-title"), style = MaterialTheme.typography.bodyMedium,
-                        fontSize = (titleFont.value * textScale).sp, lineHeight = (titleLineHeight.value * textScale).sp,
-                        color = DeckStyle.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (subtitle.isNotEmpty()) {
-                        Spacer(Modifier.height(textGap))
-                        Text(subtitle, Modifier.fillMaxWidth().testTag("media-subtitle"),
-                            style = MaterialTheme.typography.bodySmall, fontSize = (subtitleFont.value * textScale).sp,
-                            lineHeight = (subtitleFont.value * 1.35f * textScale).sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, color = DeckStyle.SecondaryText)
+                Row(Modifier.fillMaxWidth().padding(top = titleInset), verticalAlignment = Alignment.CenterVertically) {
+                    if (thumbnail != null) {
+                        val aspectRatio = thumbnail.width.toFloat() / thumbnail.height
+                        val imageHeightLimit = minOf(64.dp, (infoHeight - titleInset).coerceAtLeast(1.dp))
+                        val imageWidth = minOf(104.dp, contentWidth * 0.40f, imageHeightLimit * aspectRatio)
+                        Image(thumbnail, null,
+                            Modifier.size(imageWidth, imageWidth / aspectRatio)
+                                .clip(RoundedCornerShape(5.dp)).testTag("media-thumbnail"),
+                            contentScale = ContentScale.Fit)
+                        Spacer(Modifier.width(9.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        key(media?.sessionId, title) {
+                            Text(title.replace('\n', ' ').replace('\r', ' '),
+                                Modifier.fillMaxWidth().testTag("media-title").clipToBounds().basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 900,
+                                    repeatDelayMillis = 900,
+                                    spacing = MarqueeSpacing(28.dp),
+                                    velocity = 28.dp
+                                ), style = titleStyle, fontSize = (titleFont.value * textScale).sp,
+                                lineHeight = (titleLineHeight.value * textScale).sp,
+                                color = DeckStyle.Text, softWrap = false, maxLines = 1, overflow = TextOverflow.Clip)
+                        }
+                        if (subtitle.isNotEmpty()) {
+                            Spacer(Modifier.height(textGap))
+                            Text(subtitle, Modifier.fillMaxWidth().testTag("media-subtitle"),
+                                style = MaterialTheme.typography.bodySmall, fontSize = (subtitleFont.value * textScale).sp,
+                                lineHeight = (subtitleFont.value * 1.35f * textScale).sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, color = DeckStyle.SecondaryText)
+                        }
                     }
                 }
             }
@@ -163,7 +196,7 @@ internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
                     }
                 }
             }
-            WindowsShortcuts(state, onShortcut, Modifier.fillMaxWidth().height(shortcutHeight))
+            DeviceControls(state, onDeviceAction, Modifier.fillMaxWidth().height(shortcutHeight))
         }
     }
 

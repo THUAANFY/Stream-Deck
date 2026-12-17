@@ -17,6 +17,7 @@ namespace UsbDeck.VolumeHelper
         public string playback { get; set; }
         public string error { get; set; }
         public string sessionId { get; set; }
+        public string thumbnail { get; set; }
         public bool canPlay { get; set; }
         public bool canPause { get; set; }
         public bool canPrevious { get; set; }
@@ -25,7 +26,7 @@ namespace UsbDeck.VolumeHelper
         public MediaState Copy() { return (MediaState)MemberwiseClone(); }
     }
     internal sealed class MediaPlayback { public string Status; public bool Play, Pause, Previous, Next; }
-    internal sealed class MediaMetadata { public string Title, Artist; }
+    internal sealed class MediaMetadata { public string Title, Artist; public Func<Task<string>> ReadThumbnail; }
     internal interface IMediaSession
     {
         object Identity { get; }
@@ -64,6 +65,10 @@ namespace UsbDeck.VolumeHelper
         private int sessionCount = -1;
         private readonly Dictionary<string, long> controls = new Dictionary<string, long>();
         private long nextControl;
+        private long thumbnailVersion;
+        private int thumbnailsInFlight;
+        private bool thumbnailDirty = true;
+        private Action pendingThumbnail;
 
         public MediaWatcher(Action<MediaState> publish) : this(new WindowsMediaPlatform(), publish) { }
         internal MediaWatcher(IMediaPlatform platform, Action<MediaState> publish)
@@ -100,6 +105,7 @@ namespace UsbDeck.VolumeHelper
             if (previous.status == state.status && previous.hasSession == state.hasSession &&
                 previous.sessionId == state.sessionId && previous.title == state.title && previous.artist == state.artist &&
                 previous.source == state.source && previous.playback == state.playback && previous.error == state.error &&
+                previous.thumbnail == state.thumbnail &&
                 previous.canPlay == state.canPlay && previous.canPause == state.canPause &&
                 previous.canPrevious == state.canPrevious && previous.canNext == state.canNext) return;
             state.sequence = previous.sequence + 1;
@@ -158,6 +164,7 @@ namespace UsbDeck.VolumeHelper
         private void PlaybackChanged() { Post(() => Refresh(false)); }
         private void MetadataChanged() { Post(() => {
             // A new content event supersedes the old read immediately, without waiting for it.
+            ++thumbnailVersion; thumbnailDirty = true; pendingThumbnail = null;
             ++metadataVersion; metadataPending = false; metadataDirty = true; Refresh(true);
         }); }
         private static bool Same(IMediaSession a, IMediaSession b) { return a == null ? b == null : b != null && Object.Equals(a.Identity, b.Identity); }
@@ -199,6 +206,7 @@ namespace UsbDeck.VolumeHelper
         private void Detach()
         {
             ++generation; ++metadataVersion; metadataPending = false; metadataDirty = false;
+            ++thumbnailVersion; thumbnailDirty = true; pendingThumbnail = null;
             if (session == null) return;
             session.MetadataChanged -= MetadataChanged; session.PlaybackChanged -= PlaybackChanged;
             try { session.Listen(false); } catch (Exception error) { Log("detach", error.GetType().Name); }
@@ -257,9 +265,37 @@ namespace UsbDeck.VolumeHelper
                 var state = previous.Copy();
                 state.title = Clean(done.Result.Title, 512); state.artist = Clean(done.Result.Artist, 256);
                 state.status = state.title.Length == 0 ? "missing_metadata" : "ready"; state.error = null;
+                if (previous.title != state.title || previous.artist != state.artist) {
+                    ++thumbnailVersion; thumbnailDirty = true; pendingThumbnail = null; state.thumbnail = null;
+                }
                 Store(state);
+                // Publish text/playback first. Artwork has a separate bounded asynchronous path.
+                if (thumbnailDirty) {
+                    thumbnailDirty = false;
+                    ReadThumbnail(done.Result.ReadThumbnail, generation, thumbnailVersion);
+                }
                 if (previous.title != state.title || previous.artist != state.artist || previous.status != state.status)
                     Log("metadata", "status=" + state.status + " playback=" + state.playback + " titleLength=" + state.title.Length);
+            }));
+        }
+        private void ReadThumbnail(Func<Task<string>> read, long selected, long version)
+        {
+            if (disposed || selected != generation || version != thumbnailVersion) return;
+            if (read == null) return;
+            if (thumbnailsInFlight >= 2) { pendingThumbnail = () => ReadThumbnail(read, selected, version); return; }
+            ++thumbnailsInFlight;
+            // Stream/decode work never runs on the coordinator or the JSON command reader.
+            Task.Run(read).ContinueWith(done => Post(() => {
+                --thumbnailsInFlight;
+                if (selected == generation && version == thumbnailVersion) {
+                    if (done.IsFaulted || done.IsCanceled) {
+                        if (done.Exception != null) Log("thumbnail", done.Exception.GetBaseException().GetType().Name);
+                    } else {
+                        var state = snapshot.Copy(); state.thumbnail = done.Result; Store(state);
+                    }
+                } else if (done.IsFaulted) { var observed = done.Exception; }
+                var next = pendingThumbnail; pendingThumbnail = null;
+                if (next != null) next();
             }));
         }
         public void Watch(bool enabled) { Post(() => { watching = enabled; if (enabled) { publish(snapshot.Copy()); Refresh(true); } }); }

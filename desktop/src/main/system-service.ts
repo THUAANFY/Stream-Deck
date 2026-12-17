@@ -19,6 +19,7 @@ export interface MediaState {
   error?: string
   revision: number
   sessionId: string | null
+  thumbnail?: string
   canPlay: boolean
   canPause: boolean
   canPrevious: boolean
@@ -105,6 +106,13 @@ export function parseMedia(raw: unknown, revision: number): MediaState {
     playback: value.playback as MediaState['playback'],
     error: typeof value.error === 'string' ? value.error.slice(0, 160) : undefined,
     sessionId: sessionId as string | null,
+    thumbnail:
+      value.hasSession &&
+      typeof value.thumbnail === 'string' &&
+      value.thumbnail.length <= 4 * 1024 * 1024 + 23 &&
+      /^data:image\/(?:png|jpeg|gif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value.thumbnail)
+        ? value.thumbnail
+        : undefined,
     canPlay: value.canPlay === true,
     canPause: value.canPause === true,
     canPrevious: value.canPrevious === true,
@@ -218,7 +226,8 @@ class FeaturePipe<T> {
 
   private handle(line: string): void {
     try {
-      if (line.length > 16384) throw new Error('Native packet too large')
+      if (line.length > (this.kind === 'media' ? 5 * 1024 * 1024 : 16384))
+        throw new Error('Native packet too large')
       const message = JSON.parse(line) as Record<string, unknown>
       const id = typeof message.id === 'string' ? message.id : undefined
       const pending = id ? this.pending.get(id) : undefined
@@ -243,15 +252,18 @@ class FeaturePipe<T> {
         return
       }
       if (!pending && message.type !== `${this.kind}_state`) return
-      const sequence = this.kind === 'media'
-        ? (message.state as Record<string, unknown> | undefined)?.sequence
-        : undefined
+      const sequence =
+        this.kind === 'media'
+          ? (message.state as Record<string, unknown> | undefined)?.sequence
+          : undefined
       if (sequence !== undefined && (!Number.isSafeInteger(sequence) || (sequence as number) < 0))
         throw new Error('Invalid native media sequence')
       const parsed = this.parse(message.state, this.revision + 1)
       // A command reply may be written after a newer event packet. Never give the old snapshot
       // a new transport revision; resolve its request with the latest measured state instead.
-      const late = typeof sequence === 'number' && this.nativeMediaSnapshot !== undefined &&
+      const late =
+        typeof sequence === 'number' &&
+        this.nativeMediaSnapshot !== undefined &&
         sequence <= this.nativeMediaSnapshot.sequence
       const state = late ? this.nativeMediaSnapshot!.state : parsed
       this.retries = 0

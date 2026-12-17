@@ -8,7 +8,7 @@ namespace UsbDeck.VolumeHelper
 {
     internal static class SystemFeatures
     {
-        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8192 };
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 5 * 1024 * 1024 };
         private static readonly object output = new object();
         private static string lastMedia;
         private static long lastMediaSequence = -1;
@@ -49,6 +49,7 @@ namespace UsbDeck.VolumeHelper
                         try
                         {
                             Dictionary<string, object> command;
+                            if (line.Length > 8192) throw new ArgumentException("Lệnh helper quá dài.");
                             lock (output) { command = Json.DeserializeObject(line) as Dictionary<string, object>; }
                             if (command == null || !command.ContainsKey("type") || !(command["type"] is string)) throw new ArgumentException("Lệnh helper không hợp lệ.");
                             type = (string)command["type"];

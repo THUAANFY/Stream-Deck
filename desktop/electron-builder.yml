@@ -7,6 +7,7 @@ files:
   - '!scripts/**'
   - '!resources/volume-helper/**'
   - '!resources/platform-tools/**'
+  - '!resources/android/**'
   - '!tests/**'
   - '!**/.vscode/*'
   - '!src/*'
@@ -21,6 +22,11 @@ extraResources:
     to: volume-helper
   - from: resources/platform-tools
     to: platform-tools
+  - from: resources/android
+    to: android
+    filter:
+      - usb-deck-android.apk
+      - bundle.json
 win:
   executableName: USB Deck
 nsis:

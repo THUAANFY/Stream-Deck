@@ -106,3 +106,27 @@ test('concurrent polls share a single request, and shutdown ignores late data', 
   await service.refresh()
   assert.equal(calls.length, 1)
 })
+
+test('installer device selection is used for auto USB and no ADB polling occurs during installation', async () => {
+  let paused = true
+  const calls = [],
+    statuses = []
+  const service = new AdbService(
+    async (args) => {
+      calls.push(args)
+      if (args[0] === 'devices') return 'phone-one device\nphone-two device\n'
+      if (args.at(-1) === '--list') return 'UsbFfs tcp:8765 tcp:8765\n'
+      return ''
+    },
+    (state) => statuses.push(state),
+    { selectedSerial: () => 'phone-two', paused: () => paused }
+  )
+  await service.refresh()
+  assert.equal(calls.length, 0)
+  paused = false
+  await service.refresh()
+  assert.ok(!calls.some((args) => args.includes('-d')))
+  assert.deepEqual(calls.at(-1), ['-s', 'phone-two', 'reverse', '--list'])
+  assert.equal(statuses.at(-1).state, 'ready')
+  await service.close()
+})
