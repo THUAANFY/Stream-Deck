@@ -38,11 +38,11 @@ class MediaThumbnailLiveTest {
             }
         }
         val controls = compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot()
-        val shortcuts = compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot()
+        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
         connect()
         compose.onNodeWithTag("media-thumbnail").assertIsDisplayed()
         assertEquals(controls, compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot())
-        assertEquals(shortcuts, compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot())
+        assertEquals(shortcuts, compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot())
         val media = client.state.media!!
         val bitmap = kotlinx.coroutines.runBlocking { MediaArtworkCache.load(media.thumbnail) }
         assertNotNull(bitmap)

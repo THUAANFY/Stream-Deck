@@ -46,7 +46,7 @@ class MediaWidgetDeviceTest {
         val height = mutableStateOf(260.dp)
         compose.setContent { USBDeckTheme { MediaWidget(state.value, Modifier.size(340.dp, height.value)) } }
         val controls = compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot()
-        val shortcuts = compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot()
+        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
         val plainTitle = compose.onNodeWithTag("media-title").getUnclippedBoundsInRoot()
         compose.onNodeWithTag("media-thumbnail").assertDoesNotExist()
         for ((image, square) in listOf(landscapeImage to false, squareImage to true)) {
@@ -67,7 +67,7 @@ class MediaWidgetDeviceTest {
             assertEquals((cover.top + cover.bottom).value, (title.top + subtitle.bottom).value, 0.6f)
             assertEquals(plainTitle.right, title.right)
             assertEquals(controls, compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot())
-            assertEquals(shortcuts, compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot())
+            assertEquals(shortcuts, compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot())
         }
         for (thumbnail in listOf(null, "data:image/png;base64,broken")) {
             compose.runOnIdle { state.value = state.value.copy(media = media.copy(title = "Nội dung mới", thumbnail = thumbnail)) }
@@ -75,7 +75,7 @@ class MediaWidgetDeviceTest {
             compose.onNodeWithTag("media-title").assertTextEquals("Nội dung mới")
             assertEquals(plainTitle.left, compose.onNodeWithTag("media-title").getUnclippedBoundsInRoot().left)
             assertEquals(controls, compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot())
-            assertEquals(shortcuts, compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot())
+            assertEquals(shortcuts, compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot())
         }
         compose.runOnIdle { state.value = state.value.copy(media = media.copy(thumbnail = landscapeImage)) }
         compose.runOnIdle { height.value = 160.dp }
@@ -83,7 +83,7 @@ class MediaWidgetDeviceTest {
         val lowControls = compose.onNodeWithTag("media-controls").assertIsDisplayed().getUnclippedBoundsInRoot()
         val lowTitle = compose.onNodeWithTag("media-title").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(lowTitle.bottom <= lowControls.top)
-        compose.onNodeWithTag("device-controls").assertIsDisplayed()
+        compose.onNodeWithTag("windows-shortcuts").assertIsDisplayed()
         compose.runOnIdle { state.value = state.value.copy(connection = UsbConnectionState.LOST) }
         compose.onNodeWithTag("media-thumbnail").assertDoesNotExist()
     }

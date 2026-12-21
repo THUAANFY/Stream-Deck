@@ -6,7 +6,6 @@ import type { VolumeController, VolumeState } from './volume-service'
 import type { ActionController } from './action-runner'
 import { isOverviewShortcut, type OverviewShortcuts } from './overview-shortcuts.ts'
 import { quietSpectrum, type SpectrumController } from './spectrum-service.ts'
-import { DeviceControls } from './device-controls.ts'
 import { emptyPerformance, type PerformanceController } from './performance-service.ts'
 import type {
   BrightnessState,
@@ -46,7 +45,6 @@ export function startUsbServer(
   shortcuts?: OverviewShortcuts,
   music?: ActionController,
   spectrum?: SpectrumController,
-  microphone?: VolumeController,
   performance?: PerformanceController
 ): { close: () => Promise<void> } {
   const server = new WebSocketServer({
@@ -117,9 +115,6 @@ export function startUsbServer(
     if (changed) for (const socket of server.clients) send(socket, { type: 'volume_error', error })
   }
   const unsubscribeVolume = volume?.subscribe(publishVolume, publishVolumeError)
-  const devices = new DeviceControls(microphone, () => {
-    if (!closed) for (const socket of server.clients) send(socket, devices.snapshot())
-  })
   const publishBrightness = (state: BrightnessState): void => {
     if (closed || (brightnessState && state.revision <= brightnessState.revision)) return
     const changed =
@@ -199,7 +194,6 @@ export function startUsbServer(
     })
     for (const socket of server.clients) socket.terminate()
     volume?.watch(false)
-    devices.watch(false)
     system?.watch(false)
     spectrum?.watch(false)
     performance?.watch(false)
@@ -220,15 +214,11 @@ export function startUsbServer(
       publishClients()
       if (![...server.clients].some((client) => client.readyState === WebSocket.OPEN)) {
         volume?.watch(false)
-        devices.watch(false)
         system?.watch(false)
       }
     })
     publishClients()
     send(socket, { type: 'hello' })
-    send(socket, devices.snapshot())
-    devices.watch(true)
-    void devices.refresh().then(() => send(socket, devices.snapshot()))
     if (actions) send(socket, { type: 'button_layout', buttons: actions.layout() })
     if (music) send(socket, { type: 'music_layout', items: music.layout() })
     if (system) {
@@ -361,36 +351,6 @@ export function startUsbServer(
         spectrum.watch(spectrumClients.size > 0)
         send(socket, { type: 'spectrum_state', bands: quietSpectrum() })
         send(socket, { type: 'result', requestId, ok: true, serverTimeUtcMs: Date.now() })
-        return
-      }
-      if (type === 'device_control') {
-        if (actionId !== 'toggle_microphone') {
-          send(socket, {
-            type: 'result',
-            requestId,
-            ok: false,
-            error: 'Lệnh thiết bị không hợp lệ'
-          })
-          return
-        }
-        void devices.run(actionId).then(
-          () => {
-            send(socket, devices.snapshot())
-            send(socket, { type: 'result', requestId, ok: true })
-          },
-          (error: unknown) => {
-            send(socket, devices.snapshot())
-            send(socket, {
-              type: 'result',
-              requestId,
-              ok: false,
-              error:
-                error instanceof Error
-                  ? error.message.slice(0, 160)
-                  : 'Không điều khiển được thiết bị'
-            })
-          }
-        )
         return
       }
       if (type === 'windows_shortcut') {
@@ -689,7 +649,6 @@ export function startUsbServer(
         closed = true
         clearInterval(heartbeat)
         unsubscribeVolume?.()
-        devices.close()
         unsubscribeActions?.()
         unsubscribeMusic?.()
         unsubscribeSystem?.()

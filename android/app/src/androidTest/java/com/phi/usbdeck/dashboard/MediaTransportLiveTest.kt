@@ -33,7 +33,7 @@ class MediaTransportLiveTest {
             client.state.media?.status == "ready" && client.state.media?.title?.isNotBlank() == true }
         val title = client.state.media!!.title
         val controls = compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot()
-        val shortcuts = compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot()
+        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
         assertTrue(controls.bottom < shortcuts.top)
         android.util.Log.i("UsbDeckLive", "MEDIA_METADATA_READY: $title")
         compose.waitUntil(180000) { client.state.media?.status == "ready" &&
@@ -41,7 +41,7 @@ class MediaTransportLiveTest {
         val updated = client.state.media!!
         compose.onNodeWithTag("media-title").assertIsDisplayed().assertTextEquals(updated.title)
         assertEquals(controls, compose.onNodeWithTag("media-controls").getUnclippedBoundsInRoot())
-        assertEquals(shortcuts, compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot())
+        assertEquals(shortcuts, compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot())
         assertNull(client.state.mediaError)
         android.util.Log.i("UsbDeckLive", "MEDIA_METADATA_UPDATED: ${updated.source}; ${updated.playback}; ${updated.title}")
     }

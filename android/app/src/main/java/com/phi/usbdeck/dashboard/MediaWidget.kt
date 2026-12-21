@@ -45,7 +45,7 @@ import com.phi.usbdeck.ui.theme.DeckStyle
 @Composable
 internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
     onAction: (sessionId: String, action: String) -> Unit = { _, _ -> }, contentPadding: Dp? = null,
-    onShortcut: (String) -> Unit = {}, onDeviceAction: (String) -> Unit = {}) {
+    onShortcut: (String) -> Unit = {}) {
     val media = state.media
     // Existing bounded artwork cache decodes off the main thread and drops cancelled loads.
     val thumbnail = rememberMediaArtwork(if (state.connection == UsbConnectionState.CONNECTED && media?.hasSession == true)
@@ -196,7 +196,7 @@ internal fun MediaWidget(state: UsbUiState, modifier: Modifier = Modifier,
                     }
                 }
             }
-            DeviceControls(state, onDeviceAction, Modifier.fillMaxWidth().height(shortcutHeight))
+            WindowsShortcuts(state, onShortcut, Modifier.fillMaxWidth().height(shortcutHeight))
         }
     }
 

@@ -53,15 +53,8 @@ export class VolumeService implements VolumeController {
   private failure: string | undefined
   private closing: Promise<void> | undefined
 
-  private readonly microphone: boolean
-
-  constructor(path: string, microphone = false) {
-    this.microphone = microphone
-    this.child = spawn(path, microphone ? ['--microphone'] : [], {
-      shell: false,
-      windowsHide: true,
-      stdio: 'pipe'
-    })
+  constructor(path: string) {
+    this.child = spawn(path, [], { shell: false, windowsHide: true, stdio: 'pipe' })
     this.child.on('error', () =>
       this.fail('Không khởi chạy được helper âm lượng. Hãy build helper và mở lại USB Deck.')
     )
@@ -77,8 +70,6 @@ export class VolumeService implements VolumeController {
 
   private fail(message: string): void {
     if (this.closed || this.failure) return
-    if (this.microphone)
-      message = message.replaceAll('âm lượng', 'mic').replaceAll('Âm lượng', 'Mic')
     this.failure = message
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer)

@@ -78,7 +78,7 @@ class OverviewDeviceTest {
         assertTrue(dateBounds.top > timeBounds.bottom && dateBounds.bottom <= clockBounds.bottom)
         assertTrue((battery.top - clockBounds.bottom).value >= 8f)
         assertTrue((usb.top - battery.bottom).value in 4f..7f)
-        val shortcuts = compose.onNodeWithTag("device-controls").getUnclippedBoundsInRoot()
+        val shortcuts = compose.onNodeWithTag("windows-shortcuts").getUnclippedBoundsInRoot()
         assertEquals(shortcuts.bottom.value, usb.bottom.value, 1f)
         val batteryBar = compose.onNodeWithTag("battery-level").getUnclippedBoundsInRoot()
         assertEquals(battery.left, batteryBar.left)

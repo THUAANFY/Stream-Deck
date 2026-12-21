@@ -1,7 +1,7 @@
 {
   "name": "usb-deck",
   "productName": "USB Deck",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "USB Deck - ứng dụng Windows cục bộ",
   "main": "./out/main/index.js",
   "author": "example.com",

@@ -38,7 +38,6 @@ function publishUsbStatus(): void {
 let usbServer: ReturnType<typeof startUsbServer> | undefined
 let quitting = false
 let volumeService: VolumeService | undefined
-let microphoneService: VolumeService | undefined
 let systemService: SystemService | undefined
 let spectrumService: SpectrumService | undefined
 let performanceService: PerformanceService | undefined
@@ -114,10 +113,6 @@ if (primaryInstance)
     systemService = new SystemService(
       volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
     )
-    microphoneService = new VolumeService(
-      volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath),
-      true
-    )
     const icons = new IconStore(join(app.getPath('userData'), 'button-icons'), createThumbnail)
     spectrumService = new SpectrumService(
       volumeHelperPath(app.isPackaged, app.getAppPath(), process.resourcesPath)
@@ -170,7 +165,6 @@ if (primaryInstance)
         { openUrl: (url) => shell.openExternal(url), openShortcut: openApplicationShortcut }
       ),
       spectrumService,
-      microphoneService,
       performanceService
     )
 
@@ -232,7 +226,6 @@ app.on('before-quit', (event) => {
       .then(() => buttonStore?.flush())
       .then(() => musicStore?.flush())
       .then(() => volumeService?.close())
-      .then(() => microphoneService?.close())
       .then(() => systemService?.close())
       .finally(() => app.quit())
   }

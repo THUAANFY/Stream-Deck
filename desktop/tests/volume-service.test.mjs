@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { VolumeService, volumeHelperPath } from '../src/main/volume-service.ts'
@@ -60,43 +58,19 @@ test(
 )
 
 test(
-  'all recording endpoints mute and restore individually without changing speaker mute',
-  {
-    skip: process.platform !== 'win32' || process.env.USB_DECK_TEST_MIC !== '1'
-  },
-  async () => {
-    const speakers = new VolumeService(path)
-    const directory = await mkdtemp(join(tmpdir(), 'usbdeck-mic-'))
-    try {
-      const speaker = await speakers.getState()
-      const compiler = join(
-        process.env.SystemRoot,
-        'Microsoft.NET',
-        'Framework64',
-        'v4.0.30319',
-        'csc.exe'
-      )
-      const executable = join(directory, 'CaptureAllTests.exe')
-      const compiled = spawnSync(
-        compiler,
-        ['/nologo', `/out:${executable}`, resolve('tests/native/CaptureAllTests.cs')],
-        { encoding: 'utf8', windowsHide: true }
-      )
-      assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr)
-      const run = spawnSync(executable, [path, '--write'], {
+  'removed input-device helper modes exit without accepting commands',
+  { skip: process.platform !== 'win32' || !existsSync(path) },
+  () => {
+    for (const mode of ['--microphone', '--camera']) {
+      const result = spawnSync(path, [mode], {
+        input: '',
         encoding: 'utf8',
         windowsHide: true,
-        timeout: 15000
+        timeout: 5000
       })
-      assert.equal(run.status, 0, run.stdout + run.stderr)
-      assert.match(run.stdout, /ALL_CAPTURE_MUTE=True/)
-      assert.match(run.stdout, /ALL_CAPTURE_MUTE=False/)
-      assert.match(run.stdout, /CAPTURE_RESTORE_DONE/)
-      assert.equal((await speakers.getState()).muted, speaker.muted)
-    } finally {
-      await speakers.close()
-      assert.ok(directory.startsWith(join(tmpdir(), 'usbdeck-mic-')))
-      await rm(directory, { recursive: true, force: true })
+      assert.equal(result.status, 1)
+      assert.equal(result.stdout, '')
+      assert.ok(result.stderr.trim())
     }
   }
 )

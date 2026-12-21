@@ -278,7 +278,9 @@ require(${JSON.stringify(join(root, 'out/main/index.js'))});`
           await expect(software).toBeFocused()
           await expect(menu).toBeHidden()
           await page.getByRole('button', { name: 'Lưu', exact: true }).click()
-          assert.deepEqual((await snapshot()).buttons[1].action, { type: 'explorer' })
+          await expect
+            .poll(async () => (await snapshot()).buttons[1].action)
+            .toEqual({ type: 'explorer' })
           assert.equal((await snapshot()).buttons[1].id, original.id)
           await page.getByRole('button', { name: 'Sửa Notepad', exact: true }).click()
           await software.focus()
@@ -290,7 +292,9 @@ require(${JSON.stringify(join(root, 'out/main/index.js'))});`
           ).toBeVisible()
           await page.getByRole('button', { name: 'Chọn ứng dụng', exact: true }).click()
           await page.getByRole('button', { name: 'Lưu', exact: true }).click()
-          assert.deepEqual((await snapshot()).buttons[1].action, original.action)
+          await expect
+            .poll(async () => (await snapshot()).buttons[1].action)
+            .toEqual(original.action)
         }
       )
       await t.test('rename, change/remove image, reorder and cancel edits', async () => {

@@ -13,10 +13,6 @@ import androidx.compose.ui.unit.dp
  * ISC / Feather MIT notices: assets/licenses/lucide.txt.
  */
 object Lucide {
-    val Mic by lazy { vector("mic", "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z", "M19 10v2a7 7 0 0 1-14 0v-2", "M12 19v3") }
-    val MicOff by lazy { vector("mic-off", "m2 2 20 20", "M9 9v3a3 3 0 0 0 5.12 2.12", "M15 9.34V5a3 3 0 0 0-5.94-.6", "M17 16.95A7 7 0 0 1 5 12v-2", "M19 10v2a7 7 0 0 1-.11 1.23", "M12 19v3") }
-    val Video by lazy { vector("video", "m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.87a.5.5 0 0 0-.75-.43L16 10.5", "M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z") }
-    val VideoOff by lazy { vector("video-off", "M10.66 6H14a2 2 0 0 1 2 2v2.5l5.25-3.06a.5.5 0 0 1 .75.43v8.2", "M16 16v.01", "M6 6H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 1.42-.59", "m2 2 20 20") }
     val Monitor by lazy { vector("monitor", "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M8 21h8", "M12 17v4") }
     val SkipBack by lazy { vector("skip-back", "M19 20 9 12l10-8v16Z", "M5 19V5") }
     val Play by lazy { vector("play", "M6 3 20 12 6 21Z") }

@@ -39,7 +39,6 @@ test('performance is opt-in per client, sends initial state, and stops after hid
     undefined,
     undefined,
     undefined,
-    undefined,
     performance
   )
   const first = await connect(t)
@@ -77,7 +76,6 @@ async function start(
   shortcuts,
   music,
   spectrum,
-  microphone,
   performance
 ) {
   const statuses = []
@@ -90,7 +88,6 @@ async function start(
     shortcuts,
     music,
     spectrum,
-    microphone,
     performance
   )
   t.after(() => server.close())
@@ -100,8 +97,7 @@ async function start(
 }
 
 async function connect(t, options = {}) {
-  const { receiveDevices = false, ...socketOptions } = options
-  const socket = new WebSocket('ws://127.0.0.1:8765', socketOptions)
+  const socket = new WebSocket('ws://127.0.0.1:8765', options)
   socket.on('error', () => {})
   const messages = on(socket, 'message', { signal: AbortSignal.timeout(15000) })
   t.after(async () => {
@@ -109,14 +105,14 @@ async function connect(t, options = {}) {
     await messages.return()
   })
   await once(socket, 'open')
+  const received = []
   const receive = async () => {
-    while (true) {
-      const value = JSON.parse((await messages.next()).value[0].toString())
-      if (receiveDevices || value.type !== 'device_state') return value
-    }
+    const value = JSON.parse((await messages.next()).value[0].toString())
+    received.push(value)
+    return value
   }
   assert.deepEqual(await receive(), { type: 'hello' })
-  return { socket, receive }
+  return { socket, receive, received }
 }
 
 test('validates messages; preserves request ID and waits for launch confirmation', async (t) => {
@@ -889,76 +885,22 @@ test('spectrum captures only for explicit overview subscribers and stops after t
   await waitFor(() => watches.at(-1) === false)
 })
 
-test('microphone snapshots, toggles, errors and reconnect stay separate from speakers; camera never sends keys', async (t) => {
-  const mic = new FakeVolume()
+test('retired mic/camera commands never write any endpoint and no device state is published', async (t) => {
   const speakers = new FakeVolume()
-  let shortcuts = 0
-  const { server } = await start(
-    t,
-    undefined,
-    speakers,
-    undefined,
-    undefined,
-    {
-      run: async () => {
-        shortcuts++
-      }
-    },
-    undefined,
-    undefined,
-    mic
-  )
-  const { socket, receive } = await connect(t, { receiveDevices: true })
-  const measured = await receiveUntil(
-    receive,
-    (m) => m.type === 'device_state' && m.microphone.available
-  )
-  assert.equal(measured.microphone.muted, false)
-  assert.equal(measured.camera.available, false)
-  assert.equal(measured.camera.active, null)
-  socket.send(
-    JSON.stringify({ type: 'device_control', requestId: 'mic-1', actionId: 'toggle_microphone' })
-  )
-  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'mic-1')).ok, true)
-  assert.equal(mic.current.muted, true)
+  await start(t, undefined, speakers)
+  const { socket, receive, received } = await connect(t)
+  await receiveUntil(receive, (packet) => packet.type === 'volume_state')
+  for (const actionId of ['toggle_microphone', 'toggle_camera']) {
+    socket.send(JSON.stringify({ type: 'device_control', requestId: actionId, actionId }))
+    const result = await receiveUntil(receive, (packet) => packet.requestId === actionId)
+    assert.equal(result.ok, false)
+  }
   assert.deepEqual(speakers.writes, [])
-  socket.send(
-    JSON.stringify({ type: 'device_control', requestId: 'camera', actionId: 'toggle_camera' })
-  )
-  const camera = await receiveUntil(receive, (m) => m.requestId === 'camera')
-  assert.equal(camera.ok, false)
-  assert.equal(camera.error, 'Lệnh thiết bị không hợp lệ')
-  assert.equal(shortcuts, 0)
-  socket.send(JSON.stringify({ type: 'device_control', requestId: 'bad', actionId: 'arbitrary' }))
-  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'bad')).ok, false)
-  mic.failure = 'Không có mic mặc định khả dụng trên Windows.'
-  socket.send(
-    JSON.stringify({ type: 'device_control', requestId: 'missing', actionId: 'toggle_microphone' })
-  )
-  const missing = await receiveUntil(
-    receive,
-    (m) => m.type === 'device_state' && m.microphone.reason === mic.failure
-  )
-  assert.equal(missing.microphone.available, false)
-  assert.equal(missing.microphone.muted, null)
-  assert.equal((await receiveUntil(receive, (m) => m.requestId === 'missing')).ok, false)
-  mic.failure = undefined
-  mic.emit({ muted: false })
-  assert.equal(
-    (await receiveUntil(receive, (m) => m.type === 'device_state' && m.microphone.available))
-      .microphone.muted,
-    false
-  )
+  assert.ok(received.every((packet) => packet.type !== 'device_state'))
   socket.close()
   await once(socket, 'close')
-  await waitFor(() => mic.watching.at(-1) === false)
-  const second = await connect(t, { receiveDevices: true })
-  assert.equal(
-    (await receiveUntil(second.receive, (m) => m.type === 'device_state' && m.microphone.available))
-      .microphone.muted,
-    false
-  )
-  await server.close()
-  assert.equal(mic.watching.at(-1), false)
-  assert.equal(mic.listeners.size, 0)
+  const second = await connect(t)
+  await receiveUntil(second.receive, (packet) => packet.type === 'volume_state')
+  assert.ok(second.received.every((packet) => packet.type !== 'device_state'))
+  assert.deepEqual(speakers.writes, [])
 })

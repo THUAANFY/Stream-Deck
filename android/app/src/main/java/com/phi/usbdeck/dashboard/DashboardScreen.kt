@@ -40,7 +40,6 @@ fun DashboardScreen(
     onOpenMusic: (String) -> Unit = {},
     spectrum: SpectrumSignal? = null,
     onSpectrumVisibility: (Boolean) -> Unit = {},
-    onDeviceAction: (String) -> Unit = {},
     onPerformanceVisibility: (Boolean) -> Unit = {}
 ) {
     val pager = rememberPagerState(initialPage = 0, pageCount = { 4 })
@@ -71,7 +70,7 @@ fun DashboardScreen(
                 pageSpacing = 14.dp, beyondViewportPageCount = 1, userScrollEnabled = !sliderLocked, key = { it }) { page ->
                 if (page == 0) OverviewPage(state, onConnect, onVolumeChange, onVolumeChangeFinished,
                     onToggleMute, onBrightnessChange, onBrightnessChangeFinished, onMediaAction, onWindowsShortcut, { sliderTouched = it },
-                    spectrum, overviewVisible, onDeviceAction)
+                    spectrum, overviewVisible)
                 else if (page == 1) Box(Modifier.fillMaxSize().testTag("quick-controls-page")) {
                     val title = if (state.buttons.size > MAX_VISIBLE_BUTTONS) "Điều khiển nhanh · $MAX_VISIBLE_BUTTONS/${state.buttons.size}" else "Điều khiển nhanh"
                     QuickControls(state, onRunAction, Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -97,7 +96,7 @@ fun DashboardScreen(
 private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -> Unit,
     finish: () -> Unit, mute: () -> Unit, brightnessChange: (Int) -> Unit,
     brightnessFinish: () -> Unit, mediaAction: (String, String) -> Unit, shortcut: (String) -> Unit, sliderTouch: (Boolean) -> Unit,
-    spectrum: SpectrumSignal?, overviewVisible: Boolean, deviceAction: (String) -> Unit) {
+    spectrum: SpectrumSignal?, overviewVisible: Boolean) {
     BoxWithConstraints(Modifier.fillMaxSize().testTag("overview-page")) {
         val compact = maxHeight < 240.dp
         val gap = if (compact) 6.dp else 14.dp
@@ -135,7 +134,7 @@ private fun OverviewPage(state: UsbUiState, connect: () -> Unit, change: (Int) -
                     }
                 }
                 MediaWidget(state, Modifier.weight(0.40f).fillMaxHeight(), mediaAction, contentPadding = if (compact) 2.dp else 6.dp,
-                    onShortcut = shortcut, onDeviceAction = deviceAction)
+                    onShortcut = shortcut)
                 Row(Modifier.weight(0.32f).fillMaxHeight().testTag("mixer-zone"),
                     horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp)) {
                     VolumeControls(state, change, finish, mute, sliderTouch, Modifier.weight(1f).fillMaxHeight())

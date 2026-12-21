@@ -38,7 +38,6 @@ enum class UsbConnectionState(val label: String) {
 }
 
 data class ComputerVolume(val level: Int, val muted: Boolean, val revision: Long)
-data class ComputerMicrophone(val available: Boolean, val muted: Boolean?, val reason: String?)
 data class ComputerBrightness(val supported: Boolean, val level: Int?, val monitor: String,
     val reason: String?, val revision: Long)
 data class ComputerMedia(val hasSession: Boolean, val title: String, val artist: String,
@@ -84,9 +83,6 @@ data class UsbUiState(
     val mediaPlaybackIntent: MediaPlaybackIntent? = null,
     val pendingShortcutIds: Set<String> = emptySet(),
     val shortcutMessage: String? = null,
-    val microphone: ComputerMicrophone? = null,
-    val pendingDeviceActions: Set<String> = emptySet(),
-    val deviceMessage: String? = null,
     val performance: ComputerPerformance? = null,
     val cpuHistory: List<Float> = emptyList(),
     val performanceStale: Boolean = true,
@@ -118,11 +114,6 @@ data class UsbUiState(
             it.sessionId == media?.sessionId }?.playback ?: media?.playback
     fun canControlMedia(action: String): Boolean = connection == UsbConnectionState.CONNECTED &&
         (mediaError == null || media?.status == "error") && media?.supports(action) == true && mediaControlKey(action) !in pendingMediaControls
-    fun canControlDevice(action: String): Boolean = connection == UsbConnectionState.CONNECTED &&
-        action !in pendingDeviceActions && when (action) {
-            "toggle_microphone" -> microphone?.available == true && microphone.muted != null
-            else -> false
-        }
 }
 
 /** UI state and timers run on the main thread; stale socket callbacks are ignored. */
@@ -173,8 +164,6 @@ class UsbDeckClient {
     private val mediaRequests = mutableMapOf<String, MediaRequest>()
     private data class ShortcutRequest(val actionId: String, val timer: Runnable)
     private val shortcutRequests = mutableMapOf<String, ShortcutRequest>()
-    private val deviceRequests = mutableMapOf<String, ShortcutRequest>()
-    private var lastDeviceRevision = -1L
     private var spectrumVisible = false
     private var performanceVisible = false
     private var performanceSubscribed: Boolean? = null
@@ -651,50 +640,6 @@ class UsbDeckClient {
         lastBrightnessSendAt = 0L
     }
 
-    fun runDeviceAction(actionId: String) {
-        if (disposed || !state.canControlDevice(actionId)) return
-        val id = UUID.randomUUID().toString()
-        val timer = Runnable { finishDevice(id, false, "Quá thời gian chờ thiết bị. Hãy thử lại.") }
-        deviceRequests[id] = ShortcutRequest(actionId, timer)
-        state = state.copy(pendingDeviceActions = state.pendingDeviceActions + actionId, deviceMessage = null)
-        val payload = JSONObject().put("type", "device_control").put("requestId", id).put("actionId", actionId)
-        if (socket?.send(payload.toString()) != true) {
-            endConnection("Không gửi được lệnh thiết bị. Hãy kết nối USB lại.")
-            return
-        }
-        handler.postDelayed(timer, 8000L)
-    }
-
-    private fun finishDevice(id: String, ok: Boolean, error: String?) {
-        val request = deviceRequests.remove(id) ?: return
-        handler.removeCallbacks(request.timer)
-        state = state.copy(pendingDeviceActions = state.pendingDeviceActions - request.actionId,
-            deviceMessage = if (ok) null else error ?: "Không điều khiển được thiết bị Windows.")
-    }
-
-    private fun receiveDevices(message: JSONObject) {
-        try {
-            val revision = message.getLong("revision")
-            require(revision >= 0)
-            fun device(key: String, valueKey: String): Triple<Boolean, Boolean?, String?> {
-                val raw = message.getJSONObject(key)
-                val available = raw.get("available")
-                val value = raw.opt(valueKey)
-                val reason = raw.opt("reason")
-                require(available is Boolean && (value == JSONObject.NULL || value is Boolean) &&
-                    (reason == JSONObject.NULL || reason is String))
-                return Triple(available, value as? Boolean, (reason as? String)?.take(160))
-            }
-            val mic = device("microphone", "muted")
-            require(!mic.first || mic.second != null)
-            if (revision < lastDeviceRevision) return
-            lastDeviceRevision = revision
-            state = state.copy(microphone = ComputerMicrophone(mic.first, mic.second, mic.third))
-        } catch (_: Exception) {
-            state = state.copy(microphone = null, deviceMessage = "Trạng thái thiết bị Windows không hợp lệ.")
-        }
-    }
-
     fun runWindowsShortcut(actionId: String) {
         if (disposed || state.connection != UsbConnectionState.CONNECTED ||
             WindowsShortcut.entries.none { it.actionId == actionId } || actionId in state.pendingShortcutIds) return
@@ -789,7 +734,6 @@ class UsbDeckClient {
         }
         when (message.opt("type")) {
             "performance_state" -> receivePerformance(message)
-            "device_state" -> if (state.connection == UsbConnectionState.CONNECTED) receiveDevices(message)
             "spectrum_state" -> if (state.connection == UsbConnectionState.CONNECTED && spectrumVisible && spectrumSubscribed == true) {
                 try { spectrum.update(parseSpectrum(message)) } catch (_: Exception) { spectrum.rest() }
             }
@@ -932,10 +876,6 @@ class UsbDeckClient {
                     finishMusic(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
                 }
-                if (deviceRequests.containsKey(requestId)) {
-                    finishDevice(requestId, ok, if (ok) null else message.getString("error").take(160))
-                    return
-                }
                 if (shortcutRequests.containsKey(requestId)) {
                     finishShortcut(requestId, ok, if (ok) null else message.getString("error").take(160))
                     return
@@ -971,9 +911,6 @@ class UsbDeckClient {
         performanceTimeout?.let(handler::removeCallbacks)
         performanceTimeout = null; performanceRequestId = null; performanceSubscribed = null
         performanceStream = null; performanceSequence = -1L
-        deviceRequests.values.forEach { handler.removeCallbacks(it.timer) }
-        deviceRequests.clear()
-        lastDeviceRevision = -1L
         spectrumTimeout?.let(handler::removeCallbacks)
         spectrumTimeout = null; spectrumRequestId = null; spectrumSubscribed = null
         spectrumClockOffset = null
@@ -998,16 +935,13 @@ class UsbDeckClient {
         ++generation
         val mediaInterrupted = mediaRequests.isNotEmpty()
         val shortcutInterrupted = shortcutRequests.isNotEmpty()
-        val deviceInterrupted = deviceRequests.isNotEmpty()
         clearTimers()
         socket?.cancel()
         socket = null
         state = UsbUiState(
             connection = UsbConnectionState.LOST, message = message, volume = state.volume,
             brightness = state.brightness, media = state.media,
-            microphone = state.microphone,
             performance = state.performance, cpuHistory = state.cpuHistory,
-            deviceMessage = if (deviceInterrupted) "Mất USB khi chờ thiết bị. Hãy thử lại." else state.deviceMessage,
             mediaMessage = if (mediaInterrupted) "Mất USB khi chờ media. Hãy thử lại." else state.mediaMessage,
             shortcutMessage = if (shortcutInterrupted) "Mất USB khi chờ phím tắt. Hãy thử lại." else state.shortcutMessage,
             buttons = state.buttons,
