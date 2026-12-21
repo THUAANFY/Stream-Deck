@@ -10,7 +10,7 @@ USB Deck turns an Android phone into a USB control panel for a Windows PC. It of
 
 | Nền tảng / Platform | Bộ cài / Installer |
 | --- | --- |
-| Windows x64 (64-bit), `.exe` | [Tải xuống](https://github.com/THUAANFY/Stream-Deck/releases/download/v1.0.10/usb-deck-1.0.10-setup.exe) |
+| Windows x64 (64-bit), `.exe` | [Tải xuống](https://github.com/THUAANFY/Stream-Deck/releases/download/v1.0.11/usb-deck-1.0.11-setup.exe) |
 
 Một bộ cài Windows đã kèm app Android và ADB. Chỉ cần tải `.exe`, rồi cài app vào điện thoại Android 8.0 trở lên qua USB theo hướng dẫn bên dưới. [Tất cả phiên bản / All releases](https://github.com/THUAANFY/Stream-Deck/releases).
 
